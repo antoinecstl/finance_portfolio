@@ -20,6 +20,8 @@ export type Plan = {
   maxPositions: number;
   /** Imports de relevés offerts sans la fonctionnalité d'import (un lot validé = un import). */
   includedImports: number;
+  /** Synchronisations automatiques (adresse, xpub, plateforme), docs/specs/synchro-crypto.md. */
+  maxConnections: number;
   features: readonly Feature[];
   tagline: string;
   highlights: readonly string[];
@@ -42,6 +44,7 @@ export const PLANS: Record<PlanId, Plan> = {
     maxTransactions: 100,
     maxPositions: 10,
     includedImports: 1,
+    maxConnections: 1,
     features: ['basic_charts', 'advanced_analytics', 'full_history'],
     tagline: 'Pour suivre votre patrimoine au quotidien',
     highlights: [
@@ -51,6 +54,7 @@ export const PLANS: Record<PlanId, Plan> = {
       'Analyses avancées & performance annuelle',
       'Historique complet du portefeuille',
       FREE_IMPORT_LABEL,
+      'Un portefeuille crypto synchronisé',
       'Cours actualisés automatiquement',
     ],
   },
@@ -65,6 +69,7 @@ export const PLANS: Record<PlanId, Plan> = {
     maxTransactions: INF,
     maxPositions: INF,
     includedImports: INF,
+    maxConnections: INF,
     features: [
       'basic_charts',
       'advanced_analytics',
@@ -79,6 +84,7 @@ export const PLANS: Record<PlanId, Plan> = {
       'Transactions et positions illimitées',
       'Module dividendes',
       'Import de relevés illimité (CSV, Excel, PDF, captures)',
+      'Synchronisation crypto illimitée (portefeuilles, plateformes)',
       'Connexion à ChatGPT et Claude (API)',
     ],
   },
