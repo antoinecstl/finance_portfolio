@@ -51,6 +51,8 @@ const OCR_EXTRACTION_SCHEMA = {
           'description',
           'date',
           'stock_symbol',
+          'isin',
+          'security_name',
           'quantity',
           'price_per_unit',
           'currency',
@@ -79,14 +81,22 @@ const OCR_EXTRACTION_SCHEMA = {
               "Libellé original tronqué à 500 caractères. Conserve l'ISIN s'il figure sur la ligne.",
           },
           date: {
-            type: 'string',
+            type: ['string', 'null'],
             description:
-              "Date au format ISO YYYY-MM-DD strict. Format européen DD/MM/YYYY ou DD-MM-YY par défaut si lisible ; ne le signale pas en note sauf ambiguïté réelle.",
+              "Date au format ISO YYYY-MM-DD strict. Format européen DD/MM/YYYY ou DD-MM-YY par défaut si lisible ; ne le signale pas en note sauf ambiguïté réelle. Null si aucune date n'est lisible : n'en invente jamais.",
           },
           stock_symbol: {
             type: ['string', 'null'],
             description:
-              "Pour BUY/SELL/DIVIDEND uniquement : ticker de marché (suffixes .PA Euronext Paris, .DE Xetra, .L London, .MI Milan, .SW SIX). Convertis l'ISIN en ticker quand possible. Si l'ISIN est inconnu, mets null et signale-le dans notes. Null pour DEPOSIT/WITHDRAWAL/INTEREST/FEE/CONVERSION. Pour une paire devise↔stable type EURUSDC/USDEUR/USDCUSDT, mets type=CONVERSION et stock_symbol=null ; n'utilise jamais '-USD' comme ticker par défaut.",
+              "Pour BUY/SELL/DIVIDEND uniquement, et SEULEMENT si un ticker est écrit dans le document (ex: « EPA:ESE », colonne Symbole). Ne convertis jamais un ISIN ni un nom en ticker : renseigne isin et security_name, le système fait la correspondance. Null pour DEPOSIT/WITHDRAWAL/INTEREST/FEE/CONVERSION. Pour une paire devise↔stable type EURUSDC/USDEUR/USDCUSDT, mets type=CONVERSION et stock_symbol=null ; n'utilise jamais '-USD' comme ticker par défaut.",
+          },
+          isin: {
+            type: ['string', 'null'],
+            description: "Code ISIN du titre (12 caractères, ex: FR0000120073) s'il figure sur la ligne ou la suivante. Null sinon. Ne l'invente jamais.",
+          },
+          security_name: {
+            type: ['string', 'null'],
+            description: "Nom du titre tel qu'écrit dans le document (ex: « AIR LIQUIDE », « BNPP S&P500EUR ETF », « Bitcoin »), sans le mot d'opération (ACHAT, VENTE, COUPON). Null pour les opérations sans titre.",
           },
           quantity: {
             type: ['number', 'null'],

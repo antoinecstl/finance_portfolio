@@ -34,7 +34,7 @@ const EXTRACTION_JSON_SCHEMA = {
         additionalProperties: false,
         required: [
           'type', 'amount', 'fees', 'description', 'date',
-          'stock_symbol', 'quantity', 'price_per_unit',
+          'stock_symbol', 'isin', 'security_name', 'quantity', 'price_per_unit',
           'currency', 'target_amount', 'target_currency',
         ],
         properties: {
@@ -45,10 +45,18 @@ const EXTRACTION_JSON_SCHEMA = {
           amount: { type: 'number', description: 'Montant absolu positif dans la devise native (champ currency). Le signe est porté par le type.' },
           fees: { type: 'number', description: 'Frais dans la même devise que amount/currency. Si le document indique des frais dans une AUTRE devise, mets 0 et signale cette devise dans notes.' },
           description: { type: 'string', description: 'Libellé original ou reformulé (max 500 char).' },
-          date: { type: 'string', description: 'Date au format ISO YYYY-MM-DD.' },
+          date: { type: ['string', 'null'], description: "Date au format ISO YYYY-MM-DD. Null si aucune date n'est lisible : n'en invente jamais." },
           stock_symbol: {
             type: ['string', 'null'],
-            description: 'Symbole de marché pour BUY/SELL/DIVIDEND. Null sinon. Actions: .PA (Paris), .DE (Xetra), .L (Londres). Crypto: BTC-USD, ETH-USD, SOL-USD (jamais de paire stable -USDC, mappée sur -USD). Null pour CONVERSION.',
+            description: "Ticker pour BUY/SELL/DIVIDEND, UNIQUEMENT s'il est écrit dans le document (colonne Ticker/Symbole, « EPA:ESE », « AAPL »). Ne déduis jamais un ticker d'un ISIN ou d'un nom : renseigne isin et security_name, le système fait la correspondance. Crypto : BTC-USD, ETH-USD, SOL-USD (jamais -USDC, mappé sur -USD). Null sinon et pour CONVERSION.",
+          },
+          isin: {
+            type: ['string', 'null'],
+            description: "Code ISIN du titre (12 caractères, ex: FR0000120073) s'il figure sur la ligne ou la suivante. Null sinon. Ne l'invente jamais.",
+          },
+          security_name: {
+            type: ['string', 'null'],
+            description: "Nom du titre tel qu'écrit dans le document (ex: « AIR LIQUIDE », « BNPP S&P500EUR ETF », « Bitcoin »), sans le mot d'opération (ACHAT, VENTE, COUPON). Null pour les opérations sans titre.",
           },
           quantity: { type: ['number', 'null'], description: 'Nombre de titres / quantité de crypto (BUY/SELL uniquement). Null sinon.' },
           price_per_unit: { type: ['number', 'null'], description: 'Prix unitaire dans la devise native (BUY/SELL uniquement). Null sinon.' },
@@ -92,14 +100,16 @@ Règles d'extraction :
 - currency : code 3-10 majuscules (EUR, USD, GBP, USDC, USDT, BUSD, BTC, ETH...). Préserve la devise NATIVE telle qu'elle apparaît dans le document. Si non explicite, retombe sur la devise du compte fournie en hint et signale-le.
 - fees : frais associés, **dans la même devise que amount**. 0 si non précisé. Si les frais sont dans une autre devise (ex: amount en USDC, frais en SOL), mets fees=0 et signale-le dans notes : le champ fees ne peut pas représenter une autre devise.
 - date : YYYY-MM-DD strict. Si la date est lisible en format européen courant (DD-MM-YY ou DD/MM/YYYY), convertis-la sans note. Signale seulement une ambiguïté réelle (ex: 03/04/24 sans contexte).
-- stock_symbol : pour BUY/SELL/DIVIDEND uniquement. Actions cotées (.PA, .DE, .L, .MI, .SW). Crypto : -USD (BTC-USD, ETH-USD, SOL-USD) — même si l'exchange affiche -USDC ou -USDT, mappe-le sur -USD car c'est le ticker standard de valorisation et signale la devise réelle dans currency. Null sinon (et toujours null pour CONVERSION).
+- stock_symbol : pour BUY/SELL/DIVIDEND uniquement, et SEULEMENT si un ticker est écrit dans le document. N'en déduis jamais un depuis un ISIN ou un nom (le système le fait, de façon vérifiée). Crypto : -USD (BTC-USD, ETH-USD, SOL-USD) — même si l'exchange affiche -USDC ou -USDT, mappe-le sur -USD et signale la devise réelle dans currency. Null sinon (et toujours null pour CONVERSION).
+- isin : code ISIN s'il figure sur la ligne (ou la ligne suivante d'un relevé). security_name : nom du titre tel qu'écrit, sans le mot d'opération. Renseigne-les pour toute ligne BUY/SELL/DIVIDEND, même si le ticker est inconnu.
+- date : null si aucune date n'est lisible. N'invente jamais de date (pas de 1970-01-01, pas de date du jour).
 - quantity, price_per_unit : pour BUY/SELL uniquement. price_per_unit dans la devise native (currency), calculée = (amount - fees) / quantity si non donnée explicitement.
 - target_amount, target_currency : **uniquement** pour type=CONVERSION. amount = montant débité (devise source), target_amount = montant crédité (devise cible). Ex : EUR→USDC pour 1000 EUR → 1085 USDC : { type: CONVERSION, amount: 1000, currency: EUR, target_amount: 1085, target_currency: USDC }. target_currency doit être différent de currency. Null pour tous les autres types.
 - description : conserve le libellé original tronqué à 500 char.
 
 Reconnaissance des relevés bancaires français :
 - "ACHAT ACTION <NOM>" / "ACHAT TITRE" → BUY ; "VENTE ACTION <NOM>" / "VENTE TITRE" → SELL.
-- Le code ISIN (FR..., US..., NL..., DE..., LU..., IE...) figure souvent sur la ligne suivante du libellé. Convertis-le en ticker de marché que tu connais (ex: FR0000121014 → MC.PA, FR0000120271 → TTE.PA, NL0000235190 → AIR.PA, US5949181045 → MSFT, US0378331005 → AAPL). Si l'ISIN est inconnu, mets stock_symbol à null et signale-le dans notes.
+- Le code ISIN (FR..., US..., NL..., DE..., LU..., IE...) figure souvent sur la ligne suivante du libellé : recopie-le dans isin (sans le convertir), et le nom du titre dans security_name. Ne crée pas de note pour un ISIN : la correspondance est faite par le système.
 - Colonnes Débit/Crédit : Débit → BUY/WITHDRAWAL/FEE, Crédit → SELL/DEPOSIT/DIVIDEND/INTEREST. Le solde n'est PAS une transaction.
 - "FRAIS DE COURTAGE", "DROITS DE GARDE", "COMMISSION" → FEE.
 - "VIREMENT", "VRT" entrant → DEPOSIT ; sortant → WITHDRAWAL (note : un VIREMENT EUR→USD ou un échange de devise explicite serait CONVERSION).

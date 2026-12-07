@@ -1,9 +1,9 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { PageContainer, PageHeader } from './app-shell/PageLayout';
-import { Upload, FileText, ClipboardPaste, Loader2, CheckCircle2, AlertTriangle, Trash2, Info, Search, Copy, X } from 'lucide-react';
+import { Upload, FileText, ClipboardPaste, Loader2, CheckCircle2, AlertTriangle, Trash2, Info, Search, Copy, X, Filter } from 'lucide-react';
 import { useAccounts, useStockSearch, useTransactions } from '@/lib/hooks';
 import type { ProposedTransaction, ImportNote } from '@/lib/import/types';
 import type { Transaction, TransactionType } from '@/lib/types';
@@ -230,6 +230,12 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
   // cours retourné. Une ligne BUY/SELL/DIVIDEND avec un ticker non-'valid'
   // est marquée invalide (interdit le commit tant que l'utilisateur n'en a
   // pas sélectionné un dans la liste).
+  // Identifiant stable de chaque ligne (les suppressions décalent les index) et
+  // choix explicite « importer / écarter » ; sans choix, un doublon est écarté.
+  const [rowIds, setRowIds] = useState<number[]>([]);
+  const [inclusion, setInclusion] = useState<Map<number, boolean>>(new Map());
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const nextRowId = useRef(0);
   const [tickerStatus, setTickerStatus] = useState<Map<string, 'valid' | 'invalid' | 'pending'>>(
     new Map()
   );
@@ -244,17 +250,6 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
     [accounts, accountId]
   );
   const accountAcceptsPositions = selectedAccount ? accountSupportsPositions(selectedAccount) : false;
-  const cashPreview = useMemo(
-    () =>
-      buildImportCashPreview(
-        existingTxs,
-        rows,
-        accountId,
-        selectedAccount?.currency ?? 'EUR'
-      ),
-    [existingTxs, rows, accountId, selectedAccount?.currency]
-  );
-  const cashPreviewIssue = existingTxsLoading ? null : cashPreview.firstIssue;
 
   // Vérifie un lot de tickers via /api/stocks/quotes.
   // Marque comme 'pending' immédiatement, puis 'valid'/'invalid' selon réponse.
@@ -345,6 +340,9 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
     setJobIds(ids);
     setRows(merged.rows);
     setRowSources(merged.rowSources);
+    setRowIds(merged.rows.map(() => nextRowId.current++));
+    setInclusion(new Map());
+    setOnlyIssues(false);
     setNotes(merged.notes);
     setTickerStatus(new Map());
     setStep('preview');
@@ -449,11 +447,19 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
   function removeRow(idx: number) {
     setRows((prev) => prev.filter((_, i) => i !== idx));
     setRowSources((prev) => prev.filter((_, i) => i !== idx));
+    setRowIds((prev) => prev.filter((_, i) => i !== idx));
+  }
+  function setIncluded(indexes: number[], value: boolean) {
+    setInclusion((prev) => {
+      const next = new Map(prev);
+      for (const i of indexes) if (rowIds[i] !== undefined) next.set(rowIds[i], value);
+      return next;
+    });
   }
 
   function resetImport() {
     setStep('upload');
-    setRows([]); setRowSources([]); setNotes([]); setJobIds([]);
+    setRows([]); setRowSources([]); setRowIds([]); setInclusion(new Map()); setNotes([]); setJobIds([]);
     setFailedDocuments([]); setError(null);
   }
 
@@ -542,6 +548,32 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
     return errors;
   }, [rows, tickerStatus, selectedAccount]);
 
+  // Ligne retenue pour l'import : choix de l'utilisateur, sinon tout sauf les doublons.
+  const isIncluded = useCallback(
+    (i: number) => inclusion.get(rowIds[i]) ?? !(duplicatesByRow.has(i) || batchDuplicatesByRow.has(i)),
+    [inclusion, rowIds, duplicatesByRow, batchDuplicatesByRow]
+  );
+  const includedIndexes = useMemo(() => rows.map((_, i) => i).filter(isIncluded), [rows, isIncluded]);
+  const includedRows = useMemo(() => includedIndexes.map((i) => rows[i]), [includedIndexes, rows]);
+  // Seules les lignes retenues bloquent l'import : une ligne écartée n'a pas à être corrigée.
+  const blockingRows = useMemo(() => invalidRows.filter(isIncluded), [invalidRows, isIncluded]);
+  const excludedCount = rows.length - includedIndexes.length;
+  const reviewCount = includedRows.filter((r) => r.symbol_check === 'to_review').length;
+  const needsAttention = (i: number) =>
+    invalidRows.includes(i) || duplicatesByRow.has(i) || batchDuplicatesByRow.has(i) || rows[i]?.symbol_check === 'to_review' || rows[i]?.symbol_check === 'unresolved';
+
+  const cashPreview = useMemo(
+    () =>
+      buildImportCashPreview(
+        existingTxs,
+        includedRows,
+        accountId,
+        selectedAccount?.currency ?? 'EUR'
+      ),
+    [existingTxs, includedRows, accountId, selectedAccount?.currency]
+  );
+  const cashPreviewIssue = existingTxsLoading ? null : cashPreview.firstIssue;
+
   const hasAssetMismatch = useMemo(() => {
     if (!selectedAccount) return false;
     return rows.some(
@@ -556,8 +588,12 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
     if (submitting) return;
     setError(null);
     if (jobIds.length === 0) return;
-    if (invalidRows.length > 0) {
-      setError(`${invalidRows.length} ligne(s) invalides. Corrigez ou supprimez avant de continuer.`);
+    if (blockingRows.length > 0) {
+      setError(`${blockingRows.length} ligne(s) à corriger. Corrigez-les ou écartez-les avant de continuer.`);
+      return;
+    }
+    if (includedRows.length === 0) {
+      setError('Aucune ligne retenue pour l’import.');
       return;
     }
     setSubmitting(true);
@@ -569,7 +605,7 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
           import_job_id: jobIds[0],
           import_job_ids: jobIds,
           account_id: accountId,
-          transactions: rows,
+          transactions: includedRows,
         }),
       });
       if (res.status === 402) {
@@ -583,7 +619,7 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
         return;
       }
       const data = await res.json();
-      setCommittedSummary({ inserted: data.inserted ?? 0, total: data.total ?? rows.length });
+      setCommittedSummary({ inserted: data.inserted ?? 0, total: data.total ?? includedRows.length });
       setStep('done');
       // L'import offert est consommé : menus et boutons d'import se ferment
       // (sans recharger la page, qui afficherait alors l'écran « déjà utilisé »).
@@ -795,7 +831,12 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                     {duplicateCount > 0 && (
                       <div className="mt-1.5 inline-flex items-center gap-1 text-xs sm:text-sm text-amber-700 dark:text-amber-400">
                         <Copy className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                        {duplicateCount} doublon(s) potentiel(s) détecté(s)
+                        {duplicateCount} doublon(s) potentiel(s), écarté(s) par défaut
+                      </div>
+                    )}
+                    {reviewCount > 0 && (
+                      <div className="mt-1 text-xs sm:text-sm text-zinc-600 dark:text-zinc-400">
+                        {reviewCount} ligne(s) dont le titre a été identifié d’après le libellé : vérifiez le nom affiché.
                       </div>
                     )}
                   </div>
@@ -916,11 +957,29 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                 </div>
               )}
 
+              {rows.some((_, i) => needsAttention(i)) && (
+                <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-zinc-700 dark:text-zinc-300">
+                  <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} className="h-4 w-4 rounded border-zinc-300" />
+                  <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+                  Afficher seulement les lignes à vérifier ({rows.filter((_, i) => needsAttention(i)).length})
+                </label>
+              )}
+
               <div className="bg-white dark:bg-zinc-900 rounded-xl sm:rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs sm:text-sm">
                     <thead className="bg-zinc-50 dark:bg-zinc-800/50 text-zinc-500 dark:text-zinc-400 text-left">
                       <tr>
+                        <th className="px-3 py-2.5 sm:py-3 font-medium">
+                          <input
+                            type="checkbox"
+                            aria-label="Importer toutes les lignes"
+                            checked={rows.length > 0 && includedIndexes.length === rows.length}
+                            ref={(el) => { if (el) el.indeterminate = includedIndexes.length > 0 && includedIndexes.length < rows.length; }}
+                            onChange={(e) => setIncluded(rows.map((_, i) => i), e.target.checked)}
+                            className="h-4 w-4 rounded border-zinc-300"
+                          />
+                        </th>
                         <th className="px-3 py-2.5 sm:py-3 font-medium">Date</th>
                         <th className="px-3 py-2.5 sm:py-3 font-medium">Type</th>
                         <th className="px-3 py-2.5 sm:py-3 font-medium">Symbole</th>
@@ -937,7 +996,9 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                     </thead>
                     <tbody>
                       {rows.map((r, idx) => {
-                        const invalid = invalidRows.includes(idx);
+                        if (onlyIssues && !needsAttention(idx)) return null;
+                        const included = isIncluded(idx);
+                        const invalid = included && invalidRows.includes(idx);
                         const isStock = r.type === 'BUY' || r.type === 'SELL';
                         const isDividend = r.type === 'DIVIDEND';
                         const isConversion = r.type === 'CONVERSION';
@@ -950,7 +1011,16 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                             ? 'bg-amber-50/50 dark:bg-amber-900/10'
                             : '';
                         return (
-                          <tr key={idx} className={`border-t border-zinc-100 dark:border-zinc-800 ${rowBg}`}>
+                          <tr key={rowIds[idx] ?? idx} className={`border-t border-zinc-100 dark:border-zinc-800 ${rowBg} ${included ? '' : 'opacity-50'}`}>
+                            <td className="px-3 py-2 sm:py-2.5 align-top">
+                              <input
+                                type="checkbox"
+                                aria-label={included ? `Écarter la ligne ${idx + 1}` : `Importer la ligne ${idx + 1}`}
+                                checked={included}
+                                onChange={(e) => setIncluded([idx], e.target.checked)}
+                                className="mt-1.5 h-4 w-4 rounded border-zinc-300"
+                              />
+                            </td>
                             <td className="px-2 py-2 sm:py-2.5 align-top">
                               <input
                                 type="date"
@@ -1017,8 +1087,21 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                                       ? 'mismatch'
                                       : (tickerStatus.get(r.stock_symbol.toUpperCase()) ?? 'pending')
                                 }
-                                onChange={(symbol) => updateRow(idx, { stock_symbol: symbol })}
+                                onChange={(symbol) => updateRow(idx, { stock_symbol: symbol, symbol_check: null, security_name: null })}
                               />
+                              {(isStock || isDividend) && r.security_name && r.stock_symbol && (
+                                <p className="mt-1 max-w-[11rem] truncate text-[10px] sm:text-[11px] text-zinc-500 dark:text-zinc-400" title={r.security_name}>
+                                  {r.security_name}
+                                </p>
+                              )}
+                              {(isStock || isDividend) && r.symbol_check === 'to_review' && r.stock_symbol && (
+                                <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] sm:text-[11px] text-amber-700 dark:text-amber-400" title="Identifié d’après le libellé du document">
+                                  À vérifier
+                                  <button type="button" onClick={() => updateRow(idx, { symbol_check: 'verified' })} className="underline underline-offset-2">
+                                    C’est bon
+                                  </button>
+                                </p>
+                              )}
                             </td>
                             <td className="px-2 py-2 sm:py-2.5 text-right">
                               <input
@@ -1111,7 +1194,7 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                       })}
                       {rows.length === 0 && (
                         <tr>
-                          <td colSpan={12} className="px-3 py-6 text-center text-zinc-500 dark:text-zinc-400 text-sm">
+                          <td colSpan={13} className="px-3 py-6 text-center text-zinc-500 dark:text-zinc-400 text-sm">
                             Aucune transaction extraite. Reprenez un autre fichier ou ajustez le contenu.
                           </td>
                         </tr>
@@ -1128,12 +1211,20 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
               )}
 
               <div className="flex flex-col sm:flex-row gap-3 sm:gap-2 sm:items-center sm:justify-between">
-                <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
-                  {invalidRows.length > 0
-                    ? `${invalidRows.length} ligne(s) à corriger avant import.`
-                    : `${rows.length} transaction(s) prêtes à importer.`}
-                  {offered && invalidRows.length === 0 && ' Cette validation utilise votre import offert.'}
-                </p>
+                <div className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
+                  <p>
+                    {blockingRows.length > 0
+                      ? `${blockingRows.length} ligne(s) à corriger, ou à écarter, avant import.`
+                      : `${includedRows.length} transaction(s) prêtes à importer.`}
+                    {excludedCount > 0 && ` ${excludedCount} écartée(s).`}
+                    {offered && blockingRows.length === 0 && ' Cette validation utilise votre import offert.'}
+                  </p>
+                  {blockingRows.length > 0 && (
+                    <button type="button" onClick={() => setIncluded(blockingRows, false)} className="mt-1 font-medium text-zinc-700 underline underline-offset-4 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100">
+                      Écarter les {blockingRows.length} ligne(s) à corriger et importer le reste
+                    </button>
+                  )}
+                </div>
                 <div className="flex gap-2">
                   <button
                     onClick={() => { setStep('upload'); setError(null); }}
@@ -1143,11 +1234,11 @@ export function ImportWizard({ offered = false }: { offered?: boolean }) {
                   </button>
                   <button
                     onClick={handleCommit}
-                    disabled={submitting || rows.length === 0 || invalidRows.length > 0}
+                    disabled={submitting || includedRows.length === 0 || blockingRows.length > 0}
                     className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 sm:py-2.5 text-sm sm:text-base font-medium btn-ink rounded-lg disabled:opacity-50"
                   >
                     {submitting ? <Loader2 className="h-4 w-4 sm:h-5 sm:w-5 animate-spin" /> : <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5" />}
-                    Importer {rows.length} transaction(s)
+                    Importer {includedRows.length} transaction(s)
                   </button>
                 </div>
               </div>
