@@ -9,5 +9,17 @@
       "path": "/api/cron/sync-connections",
       "schedule": "30 3 * * *"
     }
-  ]
+  ],
+  "functions": {
+    "app/api/connections/**/*": {
+      "regions": [
+        "fra1"
+      ]
+    },
+    "app/api/cron/sync-connections/route.ts": {
+      "regions": [
+        "fra1"
+      ]
+    }
+  }
 }

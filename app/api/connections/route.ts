@@ -17,8 +17,6 @@ import { EXCHANGE_KINDS, SyncUserError } from '@/lib/sync/types';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
-// L'API Binance refuse les serveurs situés aux États-Unis.
-export const preferredRegion = ['fra1', 'cdg1'];
 
 const CONNECTION_COLUMNS = 'id, account_id, kind, identifier, label, status, last_synced_at, last_error, created_at';
 

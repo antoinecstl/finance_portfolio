@@ -10,7 +10,6 @@ import { syncConnection } from '@/lib/sync/run';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
-export const preferredRegion = ['fra1', 'cdg1'];
 
 function authorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET;
