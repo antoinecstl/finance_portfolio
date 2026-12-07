@@ -1,3 +1,4 @@
+import { isPositionType } from './transaction-kinds';
 import type { Transaction, TransactionType } from './types';
 
 // Tolérances de comparaison numérique. Volontairement larges côté `amount`
@@ -49,8 +50,7 @@ export function findDuplicateTransaction(
   const candidateTargetCurrency = candidate.target_currency
     ? candidate.target_currency.toUpperCase()
     : null;
-  const isStockMove =
-    candidate.type === 'BUY' || candidate.type === 'SELL';
+  const isStockMove = isPositionType(candidate.type);
 
   // Set des FEE-children à ignorer : repérés par leur id présent dans le
   // fee_transaction_id d'une autre ligne du même utilisateur.

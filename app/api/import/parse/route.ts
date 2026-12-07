@@ -11,10 +11,13 @@ import { randomUUID } from 'crypto';
 import { createClient } from '@/lib/supabase/server';
 import { sharedRateLimit } from '@/lib/shared-rate-limit';
 import { runImportPipeline, buildIdempotencyKey } from '@/lib/import/orchestrator';
-import type { ImportSourceType } from '@/lib/import/types';
+import type { ImportSourceType, ParseResult } from '@/lib/import/types';
 import { detectImportSourceType } from '@/lib/import/file-types';
 import { getImportAccess, IMPORT_USED_MESSAGE } from '@/lib/subscription';
 import { enforceAuthenticatedMutation } from '@/lib/api-security';
+import { resolveImportSecurities } from '@/lib/import/resolve-securities';
+import { resolverDeps } from '@/lib/import/resolver-deps';
+import type { AccountType } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -164,7 +167,7 @@ export async function POST(request: NextRequest) {
   // La devise du compte est utilisée comme défaut LLM quand le doc ne la précise pas.
   const { data: account } = await supabase
     .from('accounts')
-    .select('id, name, currency')
+    .select('id, name, currency, type')
     .eq('id', accountId)
     .eq('user_id', user.id)
     .maybeSingle();
@@ -189,7 +192,7 @@ export async function POST(request: NextRequest) {
       ? `${idempotencyKey}:rerun:${randomUUID()}`
       : idempotencyKey;
 
-  let pipelineResult;
+  let pipelineResult: ParseResult;
   try {
     pipelineResult = await runImportPipeline({
       sourceType,
@@ -198,6 +201,7 @@ export async function POST(request: NextRequest) {
       filename,
       contentType: fileContentType,
       accountCurrency: account.currency ?? 'EUR',
+      accountType: account.type ?? undefined,
     });
   } catch (err) {
     console.error('[api/import/parse] pipeline failed', err);
@@ -229,6 +233,17 @@ export async function POST(request: NextRequest) {
       { status: 502 }
     );
   }
+
+  // Titres : ISIN, ticker écrit ou libellé → ticker vérifié (lib/import/resolve-securities.ts).
+  const resolved = await resolveImportSecurities(
+    pipelineResult.transactions,
+    { accountType: (account.type as AccountType) ?? null, deadline: Date.now() + 20_000 },
+    resolverDeps
+  ).catch((err) => {
+    console.error('[api/import/parse] security resolution failed', err);
+    return { transactions: pipelineResult.transactions, notes: [] };
+  });
+  pipelineResult = { ...pipelineResult, transactions: resolved.transactions, notes: [...pipelineResult.notes, ...resolved.notes] };
 
   const jobPayload = {
     user_id: user.id,

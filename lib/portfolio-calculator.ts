@@ -1,3 +1,4 @@
+import { externalFlowDirection, isPositionType, quantityDirection } from './transaction-kinds';
 import { Transaction, Account } from './types';
 import { HistoricalQuote, findClosestQuote } from './stock-api';
 import { accountSupportsPositions } from './utils';
@@ -65,7 +66,7 @@ export function calculatePositionsAtDate(
     .filter(t => 
       t.date <= asOfDate && 
       t.stock_symbol && 
-      ['BUY', 'SELL'].includes(t.type) &&
+      isPositionType(t.type) &&
       (!accountId || t.account_id === accountId)
     )
     .sort(compareTransactionSequence);
@@ -81,7 +82,7 @@ export function calculatePositionsAtDate(
 
     const existing = positions.get(key);
 
-    if (tx.type === 'BUY') {
+    if (quantityDirection(tx.type) === 1) {
       if (existing) {
         // Calculer le nouveau PRU
         const newQuantity = existing.quantity + qty;
@@ -106,7 +107,7 @@ export function calculatePositionsAtDate(
           totalInvested: qty * price,
         });
       }
-    } else if (tx.type === 'SELL' && existing) {
+    } else if (quantityDirection(tx.type) === -1 && existing) {
       const newQuantity = existing.quantity - qty;
       
       if (newQuantity <= 0) {
@@ -151,7 +152,7 @@ export function calculateAllPositionsAtDate(
 
   // Filtrer les transactions jusqu'à la date donnée et trier par date
   const relevantTransactions = transactions
-    .filter(t => t.date <= asOfDate && t.stock_symbol && ['BUY', 'SELL'].includes(t.type))
+    .filter(t => t.date <= asOfDate && t.stock_symbol && isPositionType(t.type))
     .sort(compareTransactionSequence);
 
   for (const tx of relevantTransactions) {
@@ -163,7 +164,7 @@ export function calculateAllPositionsAtDate(
 
     const existing = positions.get(key);
 
-    if (tx.type === 'BUY') {
+    if (quantityDirection(tx.type) === 1) {
       if (existing) {
         const newQuantity = existing.quantity + qty;
         const newTotalInvested = existing.totalInvested + (qty * price);
@@ -187,7 +188,7 @@ export function calculateAllPositionsAtDate(
           currency,
         });
       }
-    } else if (tx.type === 'SELL' && existing) {
+    } else if (quantityDirection(tx.type) === -1 && existing) {
       const newQuantity = existing.quantity - qty;
       
       if (newQuantity <= 0) {
@@ -363,12 +364,12 @@ function buildPositionCurrencyMap(transactions: Transaction[]): Map<string, stri
     const state = stateBySymbol.get(sym) ?? { quantity: 0 };
     const qty = Number(tx.quantity) || 0;
 
-    if (tx.type === 'BUY') {
+    if (quantityDirection(tx.type) === 1) {
       if (state.quantity <= 0 || !state.currency) {
         state.currency = (tx.currency ?? 'EUR').toUpperCase();
       }
       state.quantity += qty;
-    } else if (tx.type === 'SELL') {
+    } else if (quantityDirection(tx.type) === -1) {
       state.quantity -= qty;
       if (state.quantity <= 0) {
         state.quantity = 0;
@@ -796,10 +797,10 @@ export function calculateModifiedDietzPerformance(
     // dans la même unité et on génère un faux rendement.
     const amountEur = convertToBase(tx.amount, tx.currency ?? 'EUR', tx.date, fxRates);
 
-    if (tx.type === 'DEPOSIT') {
+    if (externalFlowDirection(tx.type) === 1) {
       deposits += amountEur;
       weightedFlows += amountEur * weight;
-    } else if (tx.type === 'WITHDRAWAL') {
+    } else if (externalFlowDirection(tx.type) === -1) {
       withdrawals += amountEur;
       weightedFlows -= amountEur * weight;
     } else if (tx.type === 'DIVIDEND') {
@@ -866,9 +867,9 @@ export function calculatePortfolioPerformance(
 
   stockTransactions.forEach(tx => {
     const amountEur = convertToBase(tx.amount, tx.currency ?? 'EUR', tx.date, fxRates);
-    if (tx.type === 'DEPOSIT') {
+    if (externalFlowDirection(tx.type) === 1) {
       totalDeposits += amountEur;
-    } else if (tx.type === 'WITHDRAWAL') {
+    } else if (externalFlowDirection(tx.type) === -1) {
       totalWithdrawals += amountEur;
     } else if (tx.type === 'DIVIDEND') {
       totalDividends += amountEur;
@@ -1000,10 +1001,10 @@ function calculateYearlyPerformance(
       // Apport multi-devise → EUR au taux du jour, cohérent avec endValue.
       const amountEur = convertToBase(tx.amount, tx.currency ?? 'EUR', tx.date, fxRates);
 
-      if (tx.type === 'DEPOSIT') {
+      if (externalFlowDirection(tx.type) === 1) {
         deposits += amountEur;
         weightedFlows += amountEur * weight;
-      } else if (tx.type === 'WITHDRAWAL') {
+      } else if (externalFlowDirection(tx.type) === -1) {
         withdrawals += amountEur;
         weightedFlows -= amountEur * weight;
       } else if (tx.type === 'DIVIDEND') {

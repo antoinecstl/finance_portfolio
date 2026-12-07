@@ -17,7 +17,7 @@ export interface Account {
   updated_at: string;
 }
 
-export type TransactionType = 'DEPOSIT' | 'WITHDRAWAL' | 'BUY' | 'SELL' | 'DIVIDEND' | 'INTEREST' | 'FEE' | 'CONVERSION';
+export type TransactionType = 'DEPOSIT' | 'WITHDRAWAL' | 'BUY' | 'SELL' | 'DIVIDEND' | 'INTEREST' | 'FEE' | 'CONVERSION' | 'TRANSFER_IN' | 'TRANSFER_OUT';
 
 export interface Transaction {
   id: string;

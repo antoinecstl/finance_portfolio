@@ -65,6 +65,8 @@ Never commit secrets. Important environment variables include:
 - `CRON_SECRET`: required for the monthly digest cron (`vercel.json`); Vercel sends it as a bearer token. Without it the cron route answers 503.
 - `DIGEST_SECRET`: optional, signs the digest unsubscribe links (falls back to `CRON_SECRET`, then the service role key).
 - `SEC_USER_AGENT`: app name + contact email sent to SEC EDGAR (market explorer, US company accounts).
+- `CONNECTIONS_ENCRYPTION_KEY`: 32 bytes (base64 or hex) encrypting exchange API keys of crypto sync connections. Without it, exchanges cannot be connected (addresses still work). Never rotate without re-encrypting `account_connection_secrets`.
+- `ETHERSCAN_API_KEY`: Etherscan API v2 key (EVM address sync). `HELIUS_API_KEY`: Helius key (Solana address sync).
 - Supabase Edge Function signup notifications use function secrets such as `SIGNUP_SLACK_WEBHOOK_URL`, `SIGNUP_DISCORD_WEBHOOK_URL`, `APP_URL`, or `NEXT_PUBLIC_APP_URL`.
 
 ## App Layout
@@ -94,6 +96,13 @@ Never commit secrets. Important environment variables include:
 - Favorites: star on the symbol page, « Favoris » block on the markets home; table `watchlist_items` (RLS, 100 per user, migration `20261113_watchlist_items.sql`), route `app/api/market/watchlist`, client store `components/market/useWatchlist.ts`.
 - Finances tab starts with quarterly results (`lib/market/earnings.ts`: EPS vs consensus, revenue and net income per quarter, analyst estimates, next earnings date). Similar securities at the bottom of every symbol page (`lib/market/similar.ts`: same industry by market cap, then « souvent consultés »), loaded when scrolled near.
 - Charts follow one y-scale per chart (no dual axis); multi-series colors use the validated `--series-1..4` tokens in fixed order.
+
+## Crypto Sync
+
+- Spec: `docs/specs/synchro-crypto.md`. A CRYPTO account gets connections (`account_connections`, migration `20261207_b_account_connections.sql`): Bitcoin address or xpub/ypub/zpub (all addresses of a Ledger account, derived locally), EVM address (Ethereum, Arbitrum, Base, Optimism, Polygon, BNB Chain), Solana address, or a read-only exchange key (Binance, Coinbase CDP, Kraken, Bitpanda), encrypted in `account_connection_secrets` (service role only, `lib/sync/crypto-box.ts`).
+- Engine `lib/sync`: sources (`sources/*`, network only) return `RawMovement`s; `swaps.ts` groups legs into trades; `normalize.ts` turns them into transactions (fiat and stablecoins are cash, cryptos are positions, receptions/sends are `TRANSFER_IN`/`TRANSFER_OUT` at the day price, unknown tokens skipped); `reconcile.ts` matches transfers between the user's accounts (cost price carried over) and adds opening balances when the source history is incomplete; `run.ts` orchestrates and inserts through `sync_insert_transactions` (idempotent on `external_id`, Free limit, account validated once per batch).
+- Routes `app/api/connections` (list, add + first sync), `[id]` (DELETE, `?purge=1` also removes its operations via `sync_delete_connection`), `[id]/sync`; daily cron `/api/cron/sync-connections` (`CRON_SECRET`). Sync routes run in `fra1` through `functions.regions` in `vercel.json` (Binance blocks US servers; `preferredRegion` is deprecated in Next 16). Free: one connection (`maxConnections`).
+- Token allowlists (EVM contracts, Solana mints) are closed on purpose: scam tokens sent to addresses must never show up.
 
 ## Billing and Paddle
 

@@ -15,6 +15,8 @@ export type TabularContent = {
   kind: 'tabular';
   headers: string[];
   rows: Array<Record<string, string>>;
+  /** Toutes les lignes brutes, en-tête compris : relevés à sections (IBKR), en-tête décalé (titres au-dessus). */
+  raw?: string[][];
 };
 
 export type TextContent = {
@@ -54,7 +56,7 @@ export async function parseCSV(buffer: Buffer): Promise<TabularContent> {
     });
     return obj;
   });
-  return { kind: 'tabular', headers, rows };
+  return { kind: 'tabular', headers, rows, raw: all.slice(0, MAX_ROWS + 1) };
 }
 
 // XLSX : lit la première feuille non vide. Les dates Excel sont converties en YYYY-MM-DD,
@@ -95,7 +97,7 @@ export async function parseXLSX(buffer: Buffer): Promise<TabularContent> {
     });
     return obj;
   });
-  return { kind: 'tabular', headers, rows };
+  return { kind: 'tabular', headers, rows, raw: allRows };
 }
 
 // Texte collé : aucune transformation, juste un cap de taille.

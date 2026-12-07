@@ -1,3 +1,4 @@
+import { isSecurityType } from '@/lib/transaction-kinds';
 import { NextResponse } from 'next/server';
 import { enforceAuthenticatedJsonMutation, enforceAuthenticatedMutation } from '@/lib/api-security';
 import { createClient } from '@/lib/supabase/server';
@@ -158,7 +159,7 @@ export async function PATCH(request: Request, { params }: IdRouteContext) {
   if (!account) {
     return NextResponse.json({ error: 'invalid_account' }, { status: 403 });
   }
-  if (['BUY', 'SELL', 'DIVIDEND'].includes(body.type) && !accountSupportsPositions(account)) {
+  if (isSecurityType(body.type) && !accountSupportsPositions(account)) {
     return NextResponse.json({ error: 'account_does_not_support_positions' }, { status: 403 });
   }
   if (body.stock_symbol && !accountTypeAllowsAsset(account.type, body.stock_symbol)) {

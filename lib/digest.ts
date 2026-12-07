@@ -2,6 +2,7 @@
 // Logique pure (testée) ; la lecture des données et l'envoi sont dans
 // lib/monthly-digest.ts.
 
+import { externalFlowDirection } from './transaction-kinds';
 import { calculateModifiedDietzPerformance, type PortfolioHistoryPoint } from './portfolio-calculator';
 import { convertToBase, type FxRateMap } from './fx';
 import type { Account, Transaction } from './types';
@@ -88,9 +89,10 @@ export function computeDigest(input: {
   let netFlows = 0;
   for (const tx of transactions) {
     if (tx.date < period.start || tx.date > period.end) continue;
-    if (tx.type !== 'DEPOSIT' && tx.type !== 'WITHDRAWAL') continue;
+    const direction = externalFlowDirection(tx.type);
+    if (direction === 0) continue;
     const amount = convertToBase(tx.amount, tx.currency ?? 'EUR', tx.date, fxRates);
-    netFlows += tx.type === 'DEPOSIT' ? amount : -amount;
+    netFlows += direction * amount;
   }
 
   const gain = valueEnd - valueStart - netFlows;

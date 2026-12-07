@@ -8,7 +8,7 @@ export const accountTypeSchema = z.enum([
 ]);
 
 export const transactionTypeSchema = z.enum([
-  'DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'CONVERSION',
+  'DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'CONVERSION', 'TRANSFER_IN', 'TRANSFER_OUT',
 ]);
 
 // Un symbole de marché est alphanumérique + points/tirets (ex. "AAPL", "MC.PA", "BRK-B").
@@ -140,13 +140,13 @@ export const createTransactionSchema = z
     target_amount: z.number().positive('Montant cible > 0 requis').finite().optional(),
     target_currency: currencyCodeSchema.optional(),
   })
-  // Pour BUY/SELL : symbole, quantité et prix unitaire sont obligatoires.
+  // Achat, vente, transfert : symbole, quantité et prix unitaire sont obligatoires.
   .refine(
-    (v) => (v.type === 'BUY' || v.type === 'SELL')
+    (v) => (v.type === 'BUY' || v.type === 'SELL' || v.type === 'TRANSFER_IN' || v.type === 'TRANSFER_OUT')
       ? Boolean(v.stock_symbol && v.quantity && v.price_per_unit)
       : true,
     {
-      message: 'BUY/SELL requièrent stock_symbol, quantity, et price_per_unit',
+      message: 'BUY/SELL/TRANSFER requièrent stock_symbol, quantity, et price_per_unit',
       path: ['stock_symbol'],
     }
   )

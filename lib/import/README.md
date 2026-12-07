@@ -59,6 +59,43 @@ Un import peut réunir jusqu'à **5 documents** (`MAX_IMPORT_FILES`,
   clôt les autres jobs.
 - Chaque document compte dans la limite de 20 analyses par heure (4 lots de 5 documents).
 
+## Ce qui rend l'import fiable (v2, décembre 2026)
+
+Constat en production : aucun CSV n'avait abouti (formats non reconnus), et la
+moitié des PDF ou textes collés étaient abandonnés à l'aperçu (tickers devinés
+par l'IA, dont des erreurs franches, dates inventées, lot entier bloqué par
+une seule ligne). Quatre changements :
+
+1. **Lecture sans IA des tableaux** : relevé d'activité Interactive Brokers
+   ([ibkr.ts](ibkr.ts), CSV anglais ou français, sections Trades, Deposits &
+   Withdrawals, Dividends, Withholding Tax, Fees, Interest, instruments), puis
+   un lecteur de colonnes générique ([column-mapper.ts](column-mapper.ts)) qui
+   reconnaît les en-têtes FR/EN/DE (date, type, ticker, ISIN, quantité, prix,
+   montant, débit/crédit, frais, taxe, devise), retrouve la ligne d'en-tête
+   sous des titres, déduit le type d'opération de son libellé ou du signe du
+   montant, lit les paires crypto (BTCUSDT) et les unités collées (0.5BTC).
+   Couvre l'export complet Trade Republic, les relevés bancaires, les fichiers
+   tenus à la main et les historiques de trades crypto. L'IA n'est appelée que
+   si moins de 70 % des lignes sont comprises.
+2. **Titres résolus, pas devinés** ([resolve-securities.ts](resolve-securities.ts),
+   [security-resolver.ts](security-resolver.ts)) : l'IA recopie l'ISIN et le
+   nom ; le serveur cherche le titre par ISIN (clé de contrôle vérifiée), par
+   ticker écrit (« EPA:ESE », « ESE FP ») vérifié par une cotation, sinon par
+   le libellé développé (« ACH CPT BNPP S&P500EUR ETF » → « BNP Paribas Easy
+   S&P 500 »). La cotation suit le compte (Paris d'abord pour un PEA, place
+   d'origine pour un compte-titres, jamais le hors-cote). Chaque ligne porte
+   `symbol_check` : `verified`, `to_review` (d'après le libellé) ou
+   `unresolved`. Recherches gardées 30 jours (`market_data_cache`).
+3. **Rien d'inventé** ([row-checks.ts](row-checks.ts)) : date illisible → à
+   saisir (jamais 1970-01-01), montant = quantité × prix s'il manque, valeurs
+   absolues, devises en majuscules. Le schéma intermédiaire est tolérant pour
+   qu'une ligne imparfaite ne fasse pas échouer tout un document ; le commit
+   revalide strictement.
+4. **Aperçu corrigeable** : chaque ligne a une case « importer ». Les doublons
+   sont écartés d'office, une ligne à corriger peut être écartée d'un clic
+   (« Écarter les N lignes à corriger et importer le reste ») ; seules les
+   lignes retenues sont envoyées au commit. Filtre « lignes à vérifier ».
+
 ## Sources et pipelines
 
 L'orchestrateur ([orchestrator.ts](orchestrator.ts)) route chaque source vers
@@ -67,7 +104,7 @@ le pipeline le plus adapté :
 | Source       | Pipeline                                          | Coût    |
 | ------------ | ------------------------------------------------- | ------- |
 | **PDF/images** | Mistral OCR (extraction structurée en 1 appel) → fallback LLM vision si l'OCR échoue | $$      |
-| **CSV/XLSX** | Parseurs déclaratifs → fallback LLM si non reconnu | 0 ou $  |
+| **CSV/XLSX** | Relevé IBKR → parseurs déclaratifs → lecteur de colonnes → fallback LLM si non reconnu | 0 ou $  |
 | **Texte**    | LLM directement                                   | $       |
 
 ### PDF et images → Mistral OCR

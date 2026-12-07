@@ -9,6 +9,9 @@ import { tryDeclarativeParsers } from './declarative';
 import { getLLMProvider } from './llm';
 import { getOCRProvider } from './ocr';
 import { resolveImageMimeType } from './file-types';
+import { sanitizeRows } from './row-checks';
+import { mapTabular } from './column-mapper';
+import { isIbkrStatement, parseIbkrStatement } from './ibkr';
 import type { ParseResult, ImportSourceType, ProposedTransaction, ImportNote } from './types';
 
 export interface OrchestratorInput {
@@ -18,6 +21,7 @@ export interface OrchestratorInput {
   filename?: string;        // hint pour le LLM ou l'OCR
   contentType?: string;     // type MIME utile pour construire la data URL des images
   accountCurrency?: string; // devise du compte cible (défaut LLM si devise absente)
+  accountType?: string;     // CRYPTO : paires d'échange (BTCUSDT) lues comme actif + devise
 }
 
 const FIAT_AND_STABLE_CODES = ['EUR', 'USD', 'GBP', 'CHF', 'USDC', 'USDT', 'BUSD', 'DAI'] as const;
@@ -42,6 +46,15 @@ function findCurrencyPair(tx: ProposedTransaction): { base: string; quote: strin
 }
 
 function normalizeExtractedTransactions(
+  transactions: ProposedTransaction[],
+  notes: ImportNote[]
+): { transactions: ProposedTransaction[]; notes: ImportNote[] } {
+  const converted = normalizeConversions(transactions, notes);
+  const checked = sanitizeRows(converted.transactions);
+  return { transactions: checked.transactions, notes: [...converted.notes, ...checked.notes] };
+}
+
+function normalizeConversions(
   transactions: ProposedTransaction[],
   notes: ImportNote[]
 ): { transactions: ProposedTransaction[]; notes: ImportNote[] } {
@@ -185,6 +198,15 @@ export async function runImportPipeline(input: OrchestratorInput): Promise<Parse
   // Pour les sources tabulaires, on tente d'abord les parseurs déclaratifs.
   // S'ils matchent → zéro coût LLM. Sinon → fallback LLM.
   if (content.kind === 'tabular') {
+    // 1. Relevé d'activité Interactive Brokers (fichier à sections).
+    if (isIbkrStatement(content.raw)) {
+      const ibkr = parseIbkrStatement(content.raw ?? []);
+      if (ibkr.transactions.length > 0) {
+        const normalized = normalizeExtractedTransactions(ibkr.transactions, ibkr.notes);
+        return { ...normalized, detectedFormat: 'ibkr', rawExcerpt };
+      }
+    }
+    // 2. Formats de courtiers connus.
     const declarative = tryDeclarativeParsers(content);
     if (declarative) {
       const normalized = normalizeExtractedTransactions(declarative.transactions, declarative.notes);
@@ -194,6 +216,13 @@ export async function runImportPipeline(input: OrchestratorInput): Promise<Parse
         detectedFormat: declarative.parser.id,
         rawExcerpt,
       };
+    }
+    // 3. Tableau quelconque dont les colonnes sont reconnues (sans IA).
+    const raw = content.raw ?? [content.headers, ...content.rows.map((r) => content.headers.map((h) => r[h] ?? ''))];
+    const mapped = mapTabular(raw, { accountCurrency: input.accountCurrency, cryptoAccount: input.accountType === 'CRYPTO' });
+    if (mapped && mapped.transactions.length > 0 && mapped.coverage >= 0.7) {
+      const normalized = normalizeExtractedTransactions(mapped.transactions, mapped.notes);
+      return { ...normalized, detectedFormat: 'columns', rawExcerpt };
     }
   }
 

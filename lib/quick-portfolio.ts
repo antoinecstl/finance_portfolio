@@ -8,6 +8,7 @@
 // période de départ inclut en revanche les gains accumulés avant cette date :
 // pour une performance exacte, il faut l'historique (import ou saisie).
 
+import { isPositionType, quantityDirection } from './transaction-kinds';
 import { accountSupportsPositions, accountTypeAllowsAsset, assetAccountMismatchMessage } from './utils';
 import type { Account } from './types';
 
@@ -142,10 +143,10 @@ export function heldSymbols(
 ): Set<string> {
   const quantities = new Map<string, number>();
   for (const tx of transactions) {
-    if (!tx.stock_symbol || (tx.type !== 'BUY' && tx.type !== 'SELL')) continue;
+    if (!tx.stock_symbol || !isPositionType(tx.type)) continue;
     const symbol = tx.stock_symbol.toUpperCase();
     const quantity = Number(tx.quantity) || 0;
-    quantities.set(symbol, (quantities.get(symbol) ?? 0) + (tx.type === 'BUY' ? quantity : -quantity));
+    quantities.set(symbol, (quantities.get(symbol) ?? 0) + quantityDirection(tx.type) * quantity);
   }
   const held = new Set<string>();
   for (const [symbol, quantity] of quantities) {

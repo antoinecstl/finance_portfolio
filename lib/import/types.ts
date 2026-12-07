@@ -16,15 +16,25 @@ export type ImportSourceType = 'csv' | 'xlsx' | 'pdf' | 'image' | 'text';
 export const proposedTransactionSchema = z.object({
   type: transactionTypeSchema,
   amount: z.number().finite(),
-  fees: z.number().finite().nonnegative().optional().default(0),
+  // Tolérant : une extraction imparfaite (frais ou quantité négatifs, date
+  // absente) ne doit pas faire échouer tout le document. sanitizeRows corrige,
+  // le commit revalide strictement (createTransactionSchema).
+  fees: z.number().finite().optional().default(0),
   description: z.string().max(500).optional().default(''),
-  date: z.string(),                                 // YYYY-MM-DD attendu, validé au commit
+  date: z.string().nullable().transform((v) => v ?? ''), // YYYY-MM-DD attendu, '' = à saisir
   stock_symbol: z.string().nullable().optional(),
-  quantity: z.number().finite().positive().nullable().optional(),
-  price_per_unit: z.number().finite().positive().nullable().optional(),
+  quantity: z.number().finite().nullable().optional(),
+  price_per_unit: z.number().finite().nullable().optional(),
   currency: z.string().regex(/^[A-Z]{3,10}$/).nullable().optional(),
   target_amount: z.number().finite().positive().nullable().optional(),
   target_currency: z.string().regex(/^[A-Z]{3,10}$/).nullable().optional(),
+  // Identification du titre (lignes d'achat, de vente, de dividende) : ce que
+  // porte le document, puis le résultat de lib/import/resolve-securities.ts.
+  isin: z.string().nullable().transform((v) => (v ? v.trim().toUpperCase().slice(0, 12) : v)).optional(),
+  security_name: z.string().nullable().transform((v) => (v ? v.trim().slice(0, 200) : v)).optional(),
+  // verified : ISIN ou ticker confirmés ; to_review : déduit du libellé ;
+  // unresolved : à choisir par l'utilisateur.
+  symbol_check: z.enum(['verified', 'to_review', 'unresolved']).nullable().optional(),
 });
 export type ProposedTransaction = z.infer<typeof proposedTransactionSchema>;
 

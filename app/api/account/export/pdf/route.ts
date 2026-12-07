@@ -1,3 +1,4 @@
+import { isPositionType, quantityDirection } from '@/lib/transaction-kinds';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { jsPDF } from 'jspdf';
@@ -110,12 +111,12 @@ function formatTransactionMovement(tx: Transaction): string {
 function buildPositionCurrencyMap(transactions: Transaction[]): Map<string, string> {
   const stateByKey = new Map<string, { quantity: number; currency?: string }>();
   for (const tx of [...transactions].sort(compareTransactionSequence)) {
-    if (!tx.stock_symbol || (tx.type !== 'BUY' && tx.type !== 'SELL')) continue;
+    if (!tx.stock_symbol || !isPositionType(tx.type)) continue;
     const key = `${tx.account_id}:${tx.stock_symbol.toUpperCase()}`;
     const state = stateByKey.get(key) ?? { quantity: 0 };
     const qty = Number(tx.quantity) || 0;
 
-    if (tx.type === 'BUY') {
+    if (quantityDirection(tx.type) === 1) {
       if (state.quantity <= 0 || !state.currency) {
         state.currency = normalizeCurrency(tx.currency);
       }

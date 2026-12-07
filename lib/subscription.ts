@@ -62,6 +62,7 @@ export async function getLimits(userId: string) {
     maxAccounts: ctx.plan.maxAccounts,
     maxTransactions: ctx.plan.maxTransactions,
     maxPositions: ctx.plan.maxPositions,
+    maxConnections: ctx.plan.maxConnections,
     planId: ctx.planId,
   };
 }

@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { useToast } from './Toast';
 import { PeaStatusCard } from './PeaStatusCard';
+import { AccountConnections } from './AccountConnections';
 
 const accountTypeValues: AccountType[] = [
   'PEA',
@@ -319,6 +320,8 @@ export function AccountCard({
           {account.type === 'PEA' && peaDeposits !== undefined && (
             <PeaStatusCard account={account} deposits={peaDeposits} onSaved={onAccountSaved} />
           )}
+
+          {account.type === 'CRYPTO' && <AccountConnections accountId={account.id} onSynced={onAccountSaved} />}
 
           {(onRequestEdit || onRequestDelete) && (
             <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap gap-3">

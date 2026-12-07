@@ -1,5 +1,6 @@
 'use client';
 
+import { isPositionType } from '@/lib/transaction-kinds';
 import React, { useState, useMemo } from 'react';
 import { StockPosition, StockQuote, Transaction } from '@/lib/types';
 import { EnrichedAccount } from '@/lib/hooks';
@@ -125,7 +126,7 @@ export function PositionsTable({
 
     // Trier les transactions par date pour suivre les cycles
     const sortedTransactions = [...transactions]
-      .filter(t => t.stock_symbol && ['BUY', 'SELL'].includes(t.type))
+      .filter(t => t.stock_symbol && isPositionType(t.type))
       .sort(compareTransactionSequence);
 
     // Pour chaque (compte, symbole), calculer les positions vendues
@@ -148,6 +149,18 @@ export function PositionsTable({
       if (t.type === 'BUY') {
         running.qty += qty;
         running.totalCost += amount;
+        runningPositions.set(key, running);
+      } else if (t.type === 'TRANSFER_IN') {
+        // Coût = prix de revient transmis (amount est la valeur de marché du jour).
+        running.qty += qty;
+        running.totalCost += qty * (t.price_per_unit || 0);
+        runningPositions.set(key, running);
+      } else if (t.type === 'TRANSFER_OUT') {
+        // Sortie au PRU : aucune plus-value réalisée, la quantité et son coût quittent le compte.
+        const avg = running.qty > 0 ? running.totalCost / running.qty : 0;
+        const outQty = Math.min(qty, running.qty);
+        running.qty -= outQty;
+        running.totalCost -= outQty * avg;
         runningPositions.set(key, running);
       } else if (t.type === 'SELL') {
         const avgBuyPrice = running.qty > 0 ? running.totalCost / running.qty : 0;

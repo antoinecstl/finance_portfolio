@@ -1,5 +1,6 @@
 'use client';
 
+import { isPositionType, quantityDirection } from '@/lib/transaction-kinds';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { X, Search, Copy } from 'lucide-react';
 import { Account, StockPosition, Transaction } from '@/lib/types';
@@ -43,7 +44,12 @@ const transactionTypes = [
   { value: 'INTEREST', label: 'Intérêts' },
   { value: 'FEE', label: 'Frais' },
   { value: 'CONVERSION', label: 'Conversion de devises' },
+  { value: 'TRANSFER_IN', label: 'Transfert entrant de titre' },
+  { value: 'TRANSFER_OUT', label: 'Transfert sortant de titre' },
 ];
+// Libellé par défaut d'une opération sur titre (« Achat 2 × L'Oréal »).
+const STOCK_ACTION_LABEL: Record<string, string> = { BUY: 'Achat', SELL: 'Vente', TRANSFER_IN: 'Transfert entrant', TRANSFER_OUT: 'Transfert sortant' };
+
 
 // Devises proposées par défaut dans le sélecteur. La saisie libre reste
 // possible (toute valeur 3-10 majuscules est acceptée par le backend).
@@ -84,7 +90,10 @@ export function AddTransactionModal({
   const autoPriceRef = useRef<string | null>(null);
   const { results: searchResults, search } = useStockSearch();
   const limitReached = useLimitReached();
-  const isStockTransaction = ['BUY', 'SELL'].includes(type);
+  const isStockTransaction = isPositionType(type);
+  // Sortie de titres (vente, transfert sortant) : choix parmi les positions détenues.
+  const isOutflow = quantityDirection(type) === -1;
+  const isTransfer = type === 'TRANSFER_IN' || type === 'TRANSFER_OUT';
   const isDividendTransaction = type === 'DIVIDEND';
   const isConversion = type === 'CONVERSION';
   const requiresPositionAccount = isStockTransaction || isDividendTransaction;
@@ -283,7 +292,7 @@ export function AddTransactionModal({
     setStockSymbol(position.symbol);
     setStockName(position.name);
     setCurrency((position.currency ?? 'EUR').toUpperCase());
-    if (type === 'SELL') void prefillLastPrice(position.symbol);
+    if (isOutflow) void prefillLastPrice(position.symbol);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -347,7 +356,7 @@ export function AddTransactionModal({
 
       // Pré-validation locale pour SELL : on rejette tôt si la position est insuffisante
       // à la date choisie sur ce compte. Le serveur re-vérifie de toute façon.
-      if (type === 'SELL') {
+      if (isOutflow) {
         const positionsAtDate = calculatePositionsAtDate(transactions, date, accountId);
         const positionAtDate = findCalculatedPosition(
           positionsAtDate,
@@ -386,7 +395,7 @@ export function AddTransactionModal({
         description:
           description ||
           (isStockTransaction
-            ? `${type === 'BUY' ? 'Achat' : 'Vente'} ${qty} × ${instrumentLabel(stockSymbol, stockName)}`
+            ? `${STOCK_ACTION_LABEL[type] ?? 'Achat'} ${qty} × ${instrumentLabel(stockSymbol, stockName)}`
             : isDividendTransaction && stockSymbol
               ? `Dividende ${instrumentLabel(stockSymbol, stockName)}`
               : isConversion
@@ -610,7 +619,7 @@ export function AddTransactionModal({
 
           {isStockTransaction && (
             <>
-              {type === 'SELL' && sellablePositions.length > 0 && (
+              {isOutflow && sellablePositions.length > 0 && (
                 <div>
                   <label className="block text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     Position à vendre
@@ -637,7 +646,7 @@ export function AddTransactionModal({
                 </div>
               )}
 
-              {type === 'BUY' && (
+              {quantityDirection(type) === 1 && (
                 <div className="relative" ref={searchRef}>
                   <label className="block text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     {isCryptoAccount ? 'Rechercher une crypto' : 'Rechercher un titre'}
@@ -698,7 +707,7 @@ export function AddTransactionModal({
                 <SelectedInstrument
                   symbol={stockSymbol}
                   name={stockName}
-                  caption={type === 'SELL' ? 'Titre vendu' : 'Titre acheté'}
+                  caption={isTransfer ? 'Titre transféré' : type === 'SELL' ? 'Titre vendu' : 'Titre acheté'}
                   onClear={clearSelectedStock}
                 />
               )}
@@ -719,7 +728,7 @@ export function AddTransactionModal({
                 </div>
                 <div>
                   <label className="block text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    Prix unitaire ({currency})
+                    {type === 'TRANSFER_IN' ? `Prix de revient unitaire (${currency})` : type === 'TRANSFER_OUT' ? `Cours au jour du transfert (${currency})` : `Prix unitaire (${currency})`}
                   </label>
                   <input
                     type="text"
@@ -809,7 +818,7 @@ export function AddTransactionModal({
             </div>
           )}
 
-          {type !== 'FEE' && !isConversion && (
+          {type !== 'FEE' && !isConversion && !isTransfer && (
             <div>
               <label className="block text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                 Frais ({currency}) <span className="text-zinc-400 text-xs">optionnel</span>

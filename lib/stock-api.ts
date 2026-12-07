@@ -170,7 +170,8 @@ export async function getMarketChart(
  */
 export async function searchStocks(
   query: string,
-  options: { includeIndices?: boolean } = {}
+  // fallback: false → l'erreur est levée au lieu de la liste locale (résultats mis en cache).
+  options: { includeIndices?: boolean; fallback?: boolean } = {}
 ): Promise<Array<{ symbol: string; name: string; exchange: string }>> {
   if (!query || query.length < 2) return [];
 
@@ -180,6 +181,7 @@ export async function searchStocks(
     );
 
     if (!response.ok) {
+      if (options.fallback === false) throw new Error(`search ${response.status}`);
       console.warn(`Search API returned ${response.status}, using local fallback`);
       return localFallbackSearch(query);
     }
@@ -197,6 +199,7 @@ export async function searchStocks(
         exchange: q.exchange || (q.quoteType === 'CRYPTOCURRENCY' ? 'Crypto' : ''),
       }));
   } catch (error) {
+    if (options.fallback === false) throw error;
     console.error('Error searching stocks:', error);
     // Fallback local : actions FR + cryptos populaires.
     return localFallbackSearch(query);

@@ -3,6 +3,7 @@
 // La quota free-tier est pré-checké côté RPC (P0001 'FREE_TIER_LIMIT') pour
 // éviter un état partiel.
 
+import { isSecurityType } from '@/lib/transaction-kinds';
 import { NextResponse } from 'next/server';
 import { enforceAuthenticatedJsonMutation } from '@/lib/api-security';
 import { createClient } from '@/lib/supabase/server';
@@ -139,7 +140,7 @@ export async function POST(request: Request) {
 
   const positionRows = validated
     .map((tx, row) => ({ tx, row }))
-    .filter(({ tx }) => tx.type === 'BUY' || tx.type === 'SELL' || tx.type === 'DIVIDEND');
+    .filter(({ tx }) => isSecurityType(tx.type));
 
   if (positionRows.length > 0 && !accountSupportsPositions(account)) {
     return NextResponse.json(

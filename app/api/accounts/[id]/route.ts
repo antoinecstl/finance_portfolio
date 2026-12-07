@@ -1,3 +1,4 @@
+import { SECURITY_TYPES } from '@/lib/transaction-kinds';
 import { NextResponse } from 'next/server';
 import { enforceAuthenticatedJsonMutation } from '@/lib/api-security';
 import { createClient } from '@/lib/supabase/server';
@@ -62,7 +63,7 @@ export async function PATCH(request: Request, { params }: IdRouteContext) {
       .select('id', { count: 'exact', head: true })
       .eq('account_id', id)
       .eq('user_id', user.id)
-      .in('type', ['BUY', 'SELL', 'DIVIDEND']);
+      .in('type', [...SECURITY_TYPES]);
 
     if (txError) {
       console.error('[api/accounts/:id] PATCH position activity check failed', txError);
