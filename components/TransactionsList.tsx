@@ -51,6 +51,9 @@ const TX_STYLE: Record<string, TxStyle> = {
   INTEREST:   { Icon: Percent,        tone: 'emerald', sign: '+' },
   FEE:        { Icon: Receipt,        tone: 'red',     sign: '-' },
   CONVERSION: { Icon: ArrowLeftRight, tone: 'amber',   sign: '-' },
+  // Transferts de titres : pas d'argent en jeu, le montant affiché est la valeur au jour du transfert.
+  TRANSFER_IN:  { Icon: ArrowDownLeft, tone: 'neutral', sign: '+' },
+  TRANSFER_OUT: { Icon: ArrowUpRight,  tone: 'neutral', sign: '-' },
 };
 
 // Static Tailwind classes per tone (JIT needs literal strings).
@@ -94,6 +97,8 @@ const transactionTypes = [
   { value: 'INTEREST', label: 'Intérêts' },
   { value: 'FEE', label: 'Frais' },
   { value: 'CONVERSION', label: 'Conversion' },
+  { value: 'TRANSFER_IN', label: 'Transfert entrant' },
+  { value: 'TRANSFER_OUT', label: 'Transfert sortant' },
 ];
 
 interface TransactionRowProps {

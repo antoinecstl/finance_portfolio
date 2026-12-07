@@ -1,5 +1,7 @@
 'use client';
 
+import { getTransactionTypeLabel } from '@/lib/utils';
+import { isPositionType, quantityDirection } from '@/lib/transaction-kinds';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { 
@@ -384,6 +386,8 @@ function positionTxBadgeStyle(type?: Transaction['type']): React.CSSProperties {
 function positionTxLabel(type?: Transaction['type']) {
   if (type === 'BUY') return 'Achat';
   if (type === 'SELL') return 'Vente';
+  if (type === 'TRANSFER_IN') return 'Transfert entrant';
+  if (type === 'TRANSFER_OUT') return 'Transfert sortant';
   if (type === 'DIVIDEND') return 'Dividende';
   return 'Transaction';
 }
@@ -1024,7 +1028,7 @@ export function PositionPerformanceChart({
                                     }`}
                                     style={positionTxBadgeStyle(t.type)}
                                   >
-                                    {t.type === 'BUY' ? 'Achat' : t.type === 'SELL' ? 'Vente' : t.type === 'DIVIDEND' ? 'Div.' : t.type}
+                                    {t.type === 'BUY' ? 'Achat' : t.type === 'SELL' ? 'Vente' : t.type === 'DIVIDEND' ? 'Div.' : getTransactionTypeLabel(t.type)}
                                   </span>
                                   <span className="text-zinc-500">{new Date(t.date).toLocaleDateString('fr-FR')}</span>
                                 </div>
@@ -1273,7 +1277,7 @@ export function PositionPerformanceChart({
                                             {t.type === 'BUY' && <ShoppingCart className="h-3 w-3" />}
                                             {t.type === 'SELL' && <DollarSign className="h-3 w-3" />}
                                             {t.type === 'DIVIDEND' && <Banknote className="h-3 w-3" />}
-                                            {t.type === 'BUY' ? 'Achat' : t.type === 'SELL' ? 'Vente' : t.type === 'DIVIDEND' ? 'Dividende' : t.type}
+                                            {t.type === 'BUY' ? 'Achat' : t.type === 'SELL' ? 'Vente' : t.type === 'DIVIDEND' ? 'Dividende' : getTransactionTypeLabel(t.type)}
                                           </span>
                                         </td>
                                         <td className="py-2 px-3 text-right text-zinc-900 dark:text-zinc-100">
@@ -1400,7 +1404,7 @@ export function PortfolioValueChart({
 
     // Trier les transactions BUY/SELL selon le même ordre de replay que les positions.
     const sortedTx = [...transactions]
-      .filter(t => ['BUY', 'SELL'].includes(t.type) && t.stock_symbol)
+      .filter(t => isPositionType(t.type) && t.stock_symbol)
       .sort(compareTransactionSequence);
 
     // Calculer le coût d'acquisition par symbole à chaque date
@@ -1412,12 +1416,12 @@ export function PortfolioValueChart({
       const symbol = `${tx.account_id}:${tx.stock_symbol!.toUpperCase()}`;
       const current = costBasisBySymbol.get(symbol) || { totalCost: 0, totalQuantity: 0 };
       
-      if (tx.type === 'BUY' && tx.quantity && tx.price_per_unit) {
+      if (quantityDirection(tx.type) === 1 && tx.quantity && tx.price_per_unit) {
         // Achat: ajouter au coût total et à la quantité
         const nativeCost = tx.quantity * tx.price_per_unit;
         current.totalCost += convertToBase(nativeCost, tx.currency ?? 'EUR', tx.date, fxRates);
         current.totalQuantity += tx.quantity;
-      } else if (tx.type === 'SELL' && tx.quantity && current.totalQuantity > 0) {
+      } else if (quantityDirection(tx.type) === -1 && tx.quantity && current.totalQuantity > 0) {
         // Vente: retirer proportionnellement au PRU
         const avgCost = current.totalCost / current.totalQuantity;
         const soldCost = tx.quantity * avgCost;

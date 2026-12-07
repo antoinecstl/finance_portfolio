@@ -128,6 +128,8 @@ export function getTransactionTypeLabel(type: string): string {
     INTEREST: 'Intérêts',
     FEE: 'Frais',
     CONVERSION: 'Conversion',
+    TRANSFER_IN: 'Transfert entrant',
+    TRANSFER_OUT: 'Transfert sortant',
   };
   return labels[type] || type;
 }

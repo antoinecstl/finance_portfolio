@@ -80,7 +80,7 @@ export const MCP_TOOLS: McpTool[] = [
       type: 'object',
       properties: {
         account_id: { type: 'string', format: 'uuid' },
-        type: { type: 'string', enum: ['DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'CONVERSION'] },
+        type: { type: 'string', enum: ['DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'CONVERSION', 'TRANSFER_IN', 'TRANSFER_OUT'] },
         symbol: { type: 'string', description: 'Ticker (ex. AI.PA)' },
         from: { type: 'string', format: 'date', description: 'Date de début incluse (YYYY-MM-DD)' },
         to: { type: 'string', format: 'date', description: 'Date de fin incluse (YYYY-MM-DD)' },

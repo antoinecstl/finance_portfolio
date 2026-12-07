@@ -1,5 +1,6 @@
 'use client';
 
+import { isSecurityType } from '@/lib/transaction-kinds';
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   RefreshCw,
@@ -98,7 +99,7 @@ export function Dashboard() {
   const positionActivityAccountIds = useMemo(() => {
     const ids = new Set<string>();
     transactions.forEach((transaction) => {
-      if (transaction.type === 'BUY' || transaction.type === 'SELL' || transaction.type === 'DIVIDEND') {
+      if (isSecurityType(transaction.type)) {
         ids.add(transaction.account_id);
       }
     });

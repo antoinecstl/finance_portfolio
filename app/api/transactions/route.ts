@@ -1,3 +1,4 @@
+import { isSecurityType } from '@/lib/transaction-kinds';
 import { NextRequest, NextResponse } from 'next/server';
 import { enforceAuthenticatedJsonMutation } from '@/lib/api-security';
 import { createClient } from '@/lib/supabase/server';
@@ -114,7 +115,7 @@ export async function POST(request: Request) {
 
   // Devise effective : celle fournie au schéma, sinon celle du compte.
   const txCurrency = (body.currency ?? account.currency ?? 'EUR').toUpperCase();
-  if (['BUY', 'SELL', 'DIVIDEND'].includes(body.type) && !accountSupportsPositions(account)) {
+  if (isSecurityType(body.type) && !accountSupportsPositions(account)) {
     return NextResponse.json({ error: 'account_does_not_support_positions' }, { status: 403 });
   }
   if (body.stock_symbol && !accountTypeAllowsAsset(account.type, body.stock_symbol)) {

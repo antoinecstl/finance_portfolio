@@ -1,3 +1,4 @@
+import { quantityDirection } from './transaction-kinds';
 import type { Transaction } from './types';
 import { compareTransactionSequence } from './transaction-ordering';
 import { formatCurrency, formatDate, formatNumber, getTransactionTypeLabel } from './utils';
@@ -66,9 +67,7 @@ export function cashDelta(tx: Transaction): number {
 export function sharesDelta(tx: Transaction): number {
   if (!tx.stock_symbol) return 0;
   const qty = Number(tx.quantity) || 0;
-  if (tx.type === 'BUY') return qty;
-  if (tx.type === 'SELL') return -qty;
-  return 0;
+  return quantityDirection(tx.type) * qty;
 }
 
 // Replays the transactions of a single account chronologically and ensures:
@@ -95,7 +94,7 @@ export function simulateAccountSequence(
       if (next < -epsilon) {
         return {
           ok: false,
-          code: tx.type === 'SELL' ? 'shares_negative' : 'orphan_sell',
+          code: tx.type === 'SELL' || tx.type === 'TRANSFER_OUT' ? 'shares_negative' : 'orphan_sell',
           reason: formatShareFailure(tx, symbol, currency),
           offendingTxId: tx.id,
           offendingDate: tx.date,

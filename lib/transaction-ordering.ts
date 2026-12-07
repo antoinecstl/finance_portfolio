@@ -18,12 +18,14 @@ export function syntheticTimeForType(type: TransactionType): string {
     case 'DIVIDEND':
     case 'INTEREST':
     case 'SELL':
+    case 'TRANSFER_IN':
       return '06:00:00';
     case 'CONVERSION':
       return '12:00:00';
     case 'WITHDRAWAL':
     case 'BUY':
     case 'FEE':
+    case 'TRANSFER_OUT':
       return '18:00:00';
     default:
       return '23:00:00';

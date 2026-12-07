@@ -194,7 +194,7 @@ export function buildOpenApiSpec(serverUrl: string) {
             { name: 'account_id', in: 'query', required: false, schema: { type: 'string', format: 'uuid' } },
             {
               name: 'type', in: 'query', required: false,
-              schema: { type: 'string', enum: ['DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'CONVERSION'] },
+              schema: { type: 'string', enum: ['DEPOSIT', 'WITHDRAWAL', 'BUY', 'SELL', 'DIVIDEND', 'INTEREST', 'FEE', 'CONVERSION', 'TRANSFER_IN', 'TRANSFER_OUT'] },
             },
             { name: 'symbol', in: 'query', required: false, schema: { type: 'string' }, description: 'Ticker de la position' },
             { name: 'from', in: 'query', required: false, schema: { type: 'string', format: 'date' }, description: 'Date de début incluse (YYYY-MM-DD)' },

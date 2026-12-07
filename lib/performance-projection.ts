@@ -1,3 +1,4 @@
+import { externalFlowDirection } from './transaction-kinds';
 import type { PortfolioHistoryPoint } from './portfolio-calculator';
 import type { Transaction } from './types';
 import { convertToBase, type FxRateMap } from './fx';
@@ -96,9 +97,10 @@ export function buildPerformanceProjection(
 
     const netExternalFlow = transactions.reduce((sum, transaction) => {
       if (transaction.date <= previous.date || transaction.date > current.date) return sum;
-      if (transaction.type !== 'DEPOSIT' && transaction.type !== 'WITHDRAWAL') return sum;
+      const direction = externalFlowDirection(transaction.type);
+      if (direction === 0) return sum;
       const amount = convertToBase(transaction.amount, transaction.currency ?? 'EUR', transaction.date, fxRates);
-      return sum + (transaction.type === 'DEPOSIT' ? amount : -amount);
+      return sum + direction * amount;
     }, 0);
     const periodFactor = (current.stocksValue - netExternalFlow) / previous.stocksValue;
     if (Number.isFinite(periodFactor) && periodFactor > 0) {

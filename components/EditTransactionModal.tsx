@@ -1,5 +1,6 @@
 'use client';
 
+import { isPositionType, quantityDirection } from '@/lib/transaction-kinds';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { X, Search } from 'lucide-react';
 import { Account, Transaction, TransactionType } from '@/lib/types';
@@ -39,7 +40,12 @@ const transactionTypes: Array<{ value: TransactionType; label: string }> = [
   { value: 'INTEREST', label: 'Intérêts' },
   { value: 'FEE', label: 'Frais' },
   { value: 'CONVERSION', label: 'Conversion de devises' },
+  { value: 'TRANSFER_IN', label: 'Transfert entrant de titre' },
+  { value: 'TRANSFER_OUT', label: 'Transfert sortant de titre' },
 ];
+// Libellé par défaut d'une opération sur titre (« Achat 2 × L'Oréal »).
+const STOCK_ACTION_LABEL: Record<string, string> = { BUY: 'Achat', SELL: 'Vente', TRANSFER_IN: 'Transfert entrant', TRANSFER_OUT: 'Transfert sortant' };
+
 
 const COMMON_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'USDC', 'USDT', 'BTC', 'ETH'];
 
@@ -84,7 +90,7 @@ export function EditTransactionModal({
     [accounts, accountId]
   );
 
-  const isStockTransaction = type === 'BUY' || type === 'SELL';
+  const isStockTransaction = isPositionType(type);
   const isDividendTransaction = type === 'DIVIDEND';
   const isConversion = type === 'CONVERSION';
 
@@ -234,7 +240,7 @@ export function EditTransactionModal({
 
       // Pré-validation locale SELL : la position doit suffire à la date,
       // hors contribution de la transaction elle-même.
-      if (type === 'SELL') {
+      if (quantityDirection(type) === -1) {
         const positionsAtDate = calculatePositionsAtDate(
           projectedTransactionsExcludingSelf,
           date,
@@ -274,7 +280,7 @@ export function EditTransactionModal({
         description:
           description ||
           (isStockTransaction
-            ? `${type === 'BUY' ? 'Achat' : 'Vente'} ${qty} × ${instrumentLabel(stockSymbol, stockName)}`
+            ? `${STOCK_ACTION_LABEL[type] ?? 'Achat'} ${qty} × ${instrumentLabel(stockSymbol, stockName)}`
             : isDividendTransaction && stockSymbol
               ? `Dividende ${instrumentLabel(stockSymbol, stockName)}`
               : isConversion
