@@ -31,6 +31,10 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // exceljs (import de relevés Excel) chargé par Node à l'exécution, hors bundle :
+  // sa dépendance unzipper contient un require optionnel du SDK AWS (lecture S3,
+  // jamais utilisée ici) que le bundler ne peut pas résoudre.
+  serverExternalPackages: ['exceljs'],
   images: {
     remotePatterns: [
       { protocol: 'https', hostname: '*.supabase.co' },

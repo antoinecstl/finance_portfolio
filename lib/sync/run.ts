@@ -2,12 +2,14 @@ import 'server-only';
 
 // Synchronisation d'une connexion, côté serveur (rôle service) :
 // source → mouvements → cours historiques → transactions → rapprochements
-// (transferts entre comptes, soldes d'ouverture) → insertion idempotente.
+// (transferts entre comptes, soldes d'ouverture) → insertion idempotente →
+// recalage sur le solde réel des portefeuilles (lib/sync/balances.ts).
 
 import { createAdminClient } from '@/lib/supabase/server';
 import { findClosestQuote, getHistoricalQuotes, searchStocks, type HistoricalQuote } from '@/lib/stock-api';
 import { fxRateSymbol, normalizeToFiat } from '@/lib/fx';
 import { isCashAsset, normalizeAsset } from './assets';
+import { assetOfTicker, assetsOfRow, dropManuallyTracked, planBalanceAdjustments, type LedgerRow } from './balances';
 import { openSecret } from './crypto-box';
 import { normalizeMovements, type Holding } from './normalize';
 import { matchInternalTransfers, withOpeningBalances, type StoredTransaction } from './reconcile';
@@ -45,6 +47,9 @@ const SOURCE_LABEL: Record<ConnectionKind, string> = {
   kraken: 'Kraken',
   bitpanda: 'Bitpanda',
 };
+
+/** Sources qui lisent le solde réel d'une adresse publique. */
+const WALLET_KINDS = new Set<ConnectionKind>(['btc_address', 'btc_xpub', 'evm_address', 'sol_address']);
 
 const TX_COLUMNS = 'id, account_id, type, date, time, created_at, amount, currency, stock_symbol, quantity, price_per_unit, target_amount, target_currency, external_id, connection_id';
 const STALE_LOCK_MS = 10 * 60_000;
@@ -155,6 +160,10 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
   const existing = rows.filter(r => r.account_id === account.id);
   const others = rows.filter(r => r.account_id !== account.id && r.stock_symbol);
   const knownIds = new Set(existing.map(r => r.external_id).filter((id): id is string => !!id));
+  const today = new Date().toISOString().slice(0, 10);
+
+  // Solde réel (portefeuilles) : actif → quantité visée sur le compte.
+  const { targets, own } = await balanceTargets(connection, result.balances, existing);
 
   // Lignes crypto déjà suivies sur le compte : même ticker, même devise.
   const holdings = new Map<string, Holding>();
@@ -164,9 +173,9 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
     if (!holdings.has(asset)) holdings.set(asset, { ticker: r.stock_symbol.toUpperCase(), currency: r.currency.toUpperCase() });
   }
 
-  // Cours historiques (USD) des actifs vus, et taux de change.
-  const today = new Date().toISOString().slice(0, 10);
+  // Cours historiques (USD) des actifs vus ou à recaler, et taux de change.
   const firstSeen = movementAssets(result.movements);
+  for (const asset of targets.keys()) if (!isCashAsset(asset) && !firstSeen.has(asset)) firstSeen.set(asset, today);
   const tickers = new Map<string, string>();
   const histories = new Map<string, HistoricalQuote[]>();
   for (const [asset, first] of firstSeen) {
@@ -233,6 +242,12 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
   // Déjà en base : ignoré avant les rapprochements (sinon compté deux fois).
   let incoming = normalized.transactions.filter(t => !knownIds.has(t.external_id));
 
+  // Actifs déjà saisis à la main : pas de réimport de leur historique (doublons),
+  // leur quantité est recalée sur le solde réel.
+  const manualRows = existing.filter(r => !r.connection_id && !r.external_id);
+  const manual = dropManuallyTracked(incoming, manualRows, new Set(targets.keys()));
+  incoming = manual.kept;
+
   // Transferts entre comptes de l'utilisateur.
   const match = matchInternalTransfers(incoming, account.id, existing, rows.filter(r => r.account_id !== account.id));
   incoming = incoming.map((t, i) => (match.incomingPrices.has(i) ? { ...t, price_per_unit: match.incomingPrices.get(i)! } : t));
@@ -271,12 +286,154 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
     inserted += Number((data as { inserted?: number } | null)?.inserted ?? 0);
   }
 
-  await updateConnection(connection.id, { cursor: result.cursor });
+  // Recalage sur le solde réel : une ligne d'ajustement par actif et par mois.
+  const adjusted = await applyBalanceAdjustments({
+    connection,
+    accountId: account.id,
+    targets,
+    rows: [...existing, ...transactions],
+    lineFor: asset => {
+      const known = holdings.get(asset);
+      if (known) return known;
+      const synced = transactions.find(t => t.stock_symbol && assetOfTicker(t.stock_symbol) === asset);
+      if (synced?.stock_symbol) return { ticker: synced.stock_symbol.toUpperCase(), currency: synced.currency.toUpperCase() };
+      const ticker = tickers.get(asset);
+      return ticker ? { ticker, currency: normalizeToFiat(account.currency) === 'EUR' ? 'EUR' : account.currency.toUpperCase() } : null;
+    },
+    priceOf: (ticker, currency) => priceOfTicker(ticker, today, currency),
+    today,
+    label,
+    prefix: source_prefix,
+  });
+  inserted += adjusted.inserted;
 
-  const notes = [...result.notes];
+  await updateConnection(connection.id, {
+    cursor: own
+      ? { ...result.cursor, balances: Object.fromEntries(own), balanceAssets: [...own].filter(([, q]) => q > 0).map(([a]) => a) }
+      : result.cursor,
+  });
+
+  const notes = [...result.notes, ...adjusted.notes];
+  if (manual.skippedAssets.length > 0) notes.push(`Déjà saisi${manual.skippedAssets.length > 1 ? 's' : ''} à la main sur ce compte : ${manual.skippedAssets.join(', ')}. Votre historique est conservé, la quantité suit le solde réel.`);
   if (normalized.unpriced.length > 0) notes.push(`Sans cours, non importé${normalized.unpriced.length > 1 ? 's' : ''} : ${normalized.unpriced.slice(0, 8).join(', ')}${normalized.unpriced.length > 8 ? '…' : ''}.`);
   if (openings.length > 0) notes.push('Historique incomplet côté source : un solde d\'ouverture a été ajouté au début.');
   if (match.incomingPrices.size + match.storedPrices.size > 0) notes.push('Transferts entre vos comptes reconnus : le prix de revient d\'origine est conservé.');
   return { status: 'ok', inserted, complete: result.complete, notes };
 }
 
+
+// ── Solde réel des portefeuilles ────────────────────────────────────────────
+
+/**
+ * Quantité visée par actif : solde lu par cette connexion, plus celui des
+ * autres adresses du même compte qui portent l'actif. Un actif aussi alimenté
+ * par une plateforme (sans solde fiable ici) n'est pas recalé.
+ */
+async function balanceTargets(
+  connection: ConnectionRow,
+  balances: Record<string, number> | undefined,
+  existing: StoredRow[],
+): Promise<{ targets: Map<string, number>; own: Map<string, number> | null }> {
+  const targets = new Map<string, number>();
+  if (!balances || !WALLET_KINDS.has(connection.kind)) return { targets, own: null };
+
+  const own = new Map<string, number>();
+  for (const [raw, quantity] of Object.entries(balances)) {
+    if (!Number.isFinite(quantity) || quantity < 0) continue;
+    const asset = normalizeAsset(raw);
+    own.set(asset, (own.get(asset) ?? 0) + quantity);
+  }
+  // Un actif lu la dernière fois mais absent aujourd'hui (compte de jeton fermé) : solde nul.
+  const previous = (connection.cursor?.balanceAssets as string[] | undefined) ?? [];
+  for (const asset of previous) if (!own.has(asset)) own.set(asset, 0);
+
+  const db = await createAdminClient();
+  const { data } = await db.from('account_connections').select('id, kind, cursor').eq('account_id', connection.account_id).eq('user_id', connection.user_id);
+  const siblings = ((data ?? []) as Array<{ id: string; kind: ConnectionKind; cursor: Record<string, unknown> | null }>).filter(c => c.id !== connection.id);
+
+  // Actifs qu'une autre source alimente sans solde connu : pas de recalage.
+  const blocked = new Set<string>();
+  for (const sibling of siblings) {
+    const known = WALLET_KINDS.has(sibling.kind) && sibling.cursor?.balances && typeof sibling.cursor.balances === 'object';
+    if (known) continue;
+    for (const r of existing) if (r.connection_id === sibling.id) for (const a of assetsOfRow(r)) blocked.add(a);
+  }
+
+  for (const [asset, quantity] of own) {
+    if (blocked.has(asset)) continue;
+    let total = quantity;
+    for (const sibling of siblings) {
+      const other = (sibling.cursor?.balances as Record<string, number> | undefined)?.[asset];
+      if (WALLET_KINDS.has(sibling.kind) && Number.isFinite(other)) total += Number(other);
+    }
+    targets.set(asset, total);
+  }
+  return { targets, own };
+}
+
+async function applyBalanceAdjustments(input: {
+  connection: ConnectionRow;
+  accountId: string;
+  targets: Map<string, number>;
+  rows: LedgerRow[];
+  lineFor: (asset: string) => { ticker: string; currency: string } | null;
+  priceOf: (ticker: string, currency: string) => number | null;
+  today: string;
+  label: string;
+  prefix: string;
+}): Promise<{ inserted: number; notes: string[] }> {
+  if (input.targets.size === 0) return { inserted: 0, notes: [] };
+  const db = await createAdminClient();
+  const month = input.today.slice(0, 7);
+  const { actions, unpriced } = planBalanceAdjustments({
+    rows: input.rows,
+    targets: input.targets,
+    lineFor: input.lineFor,
+    priceOf: input.priceOf,
+    adjustmentId: asset => `${input.prefix}:balance:${asset}:${month}`.slice(0, 200),
+    date: input.today,
+    // Fin de journée : après toutes les opérations du jour, saisies ou synchronisées.
+    time: '23:59:59',
+    label: input.label,
+  });
+
+  const notes: string[] = [];
+  const done: string[] = [];
+  let inserted = 0;
+  const inserts = actions.filter(a => a.kind === 'insert');
+  if (inserts.length > 0) {
+    const { data, error } = await db.rpc('sync_insert_transactions', {
+      p_user_id: input.connection.user_id,
+      p_account_id: input.accountId,
+      p_connection_id: input.connection.id,
+      p_transactions: inserts.map(a => a.row),
+    });
+    if (error) {
+      console.warn('[sync] balance adjustment insert failed', input.connection.id, error.message);
+      notes.push(/FREE_TIER_LIMIT/.test(error.message)
+        ? 'Limite de transactions de l\'offre Free atteinte : quantités non recalées sur le solde réel.'
+        : 'Recalage sur le solde réel reporté à la prochaine synchronisation.');
+    } else {
+      inserted += Number((data as { inserted?: number } | null)?.inserted ?? 0);
+      done.push(...inserts.map(a => a.asset));
+    }
+  }
+  for (const action of actions) {
+    if (action.kind === 'insert') continue;
+    const { error } = action.kind === 'update'
+      ? await db.from('transactions')
+        .update({ type: action.row.type, amount: action.row.amount, currency: action.row.currency, quantity: action.row.quantity, price_per_unit: action.row.price_per_unit, description: action.row.description })
+        .eq('id', action.id).eq('user_id', input.connection.user_id).eq('connection_id', input.connection.id)
+      : await db.from('transactions').delete().eq('id', action.id).eq('user_id', input.connection.user_id).eq('connection_id', input.connection.id);
+    if (error) {
+      console.warn('[sync] balance adjustment change failed', input.connection.id, error.message);
+      notes.push('Recalage sur le solde réel reporté à la prochaine synchronisation.');
+    } else if (action.kind === 'update') {
+      done.push(action.asset);
+    }
+  }
+
+  if (done.length > 0) notes.push(`Quantités recalées sur le solde réel : ${[...new Set(done)].sort().join(', ')}.`);
+  if (unpriced.length > 0) notes.push(`Sans cours, non recalé${unpriced.length > 1 ? 's' : ''} : ${unpriced.slice(0, 8).join(', ')}.`);
+  return { inserted, notes: [...new Set(notes)] };
+}

@@ -9,7 +9,10 @@ import { fetchJson, mapLimit, outOfTime } from './http';
 import { legsToMovements, type Leg } from '../swaps';
 import { SyncUserError, type SourceContext, type SourceResult, type SyncSource } from '../types';
 
-const API = 'https://mempool.space/api';
+// Deux services publics à l'API identique (Esplora) : si le premier ne répond
+// pas (blocage temporaire des serveurs d'hébergement, panne), le second prend le relais.
+const HOSTS = ['https://mempool.space/api', 'https://blockstream.info/api'];
+let preferredHost = 0;
 const GAP_LIMIT = 20;
 const SATS = 1e8;
 
@@ -31,8 +34,26 @@ interface MempoolTx {
 }
 
 interface AddressStats {
-  chain_stats: { tx_count: number };
+  chain_stats: { tx_count: number; funded_txo_sum?: number; spent_txo_sum?: number };
   mempool_stats: { tx_count: number };
+}
+
+async function esplora<T>(ctx: SourceContext, path: string): Promise<T> {
+  let lastError: unknown = null;
+  for (let i = 0; i < HOSTS.length; i++) {
+    const index = (preferredHost + i) % HOSTS.length;
+    try {
+      const result = await fetchJson<T>(ctx.fetch, { url: `${HOSTS[index]}${path}`, source: 'Bitcoin', timeoutMs: 10_000 }, 2);
+      preferredHost = index;
+      return result;
+    } catch (error) {
+      if (error instanceof SyncUserError) throw error;
+      lastError = error;
+      console.warn(`[sync] bitcoin host ${HOSTS[index]} failed`, error instanceof Error ? error.message : error);
+    }
+  }
+  console.error('[sync] bitcoin hosts unavailable', lastError);
+  throw new SyncUserError('Les services Bitcoin publics ne répondent pas pour le moment. Réessayez plus tard.', 'unavailable');
 }
 
 export function validateBitcoinAddress(address: string): boolean {
@@ -73,25 +94,35 @@ export function deriveAddress(account: HDKey, type: ScriptType, chain: 0 | 1, in
   }
 }
 
-async function txCount(ctx: SourceContext, address: string): Promise<number> {
-  const stats = await fetchJson<AddressStats>(ctx.fetch, { url: `${API}/address/${address}`, source: 'mempool.space' });
-  return (stats.chain_stats?.tx_count ?? 0) + (stats.mempool_stats?.tx_count ?? 0);
+interface UsedAddress {
+  address: string;
+  /** Solde confirmé, en satoshis. */
+  balance: number;
+}
+
+async function addressStats(ctx: SourceContext, address: string): Promise<{ count: number; balance: number }> {
+  const stats = await esplora<AddressStats>(ctx, `/address/${address}`);
+  const chain = stats.chain_stats ?? { tx_count: 0 };
+  return {
+    count: (chain.tx_count ?? 0) + (stats.mempool_stats?.tx_count ?? 0),
+    balance: (chain.funded_txo_sum ?? 0) - (chain.spent_txo_sum ?? 0),
+  };
 }
 
 /** Adresses utilisées d'une chaîne, jusqu'à GAP_LIMIT adresses vides consécutives. */
-async function usedAddresses(ctx: SourceContext, key: HDKey, type: ScriptType, chain: 0 | 1, start = 0): Promise<{ used: string[]; next: number }> {
-  const used: string[] = [];
+async function usedAddresses(ctx: SourceContext, key: HDKey, type: ScriptType, chain: 0 | 1, start = 0): Promise<{ used: UsedAddress[]; next: number }> {
+  const used: UsedAddress[] = [];
   let index = start;
   let empty = 0;
   while (empty < GAP_LIMIT && index < 2_000) {
     const batch = Array.from({ length: 4 }, (_, i) => index + i);
-    const counts = await mapLimit(batch, 2, async i => {
+    const stats = await mapLimit(batch, 2, async i => {
       const address = deriveAddress(key, type, chain, i);
-      return { address, count: await txCount(ctx, address) };
+      return { address, ...(await addressStats(ctx, address)) };
     });
-    for (const { address, count } of counts) {
+    for (const { address, count, balance } of stats) {
       if (count > 0) {
-        used.push(address);
+        used.push({ address, balance });
         empty = 0;
       } else {
         empty++;
@@ -108,8 +139,7 @@ async function addressTxs(ctx: SourceContext, address: string, stopAt: string | 
   const txs: MempoolTx[] = [];
   let last: string | null = null;
   for (let page = 0; page < 400; page++) {
-    const url: string = `${API}/address/${address}/txs/chain${last ? `/${last}` : ''}`;
-    const batch = await fetchJson<MempoolTx[]>(ctx.fetch, { url, source: 'mempool.space' });
+    const batch: MempoolTx[] = await esplora<MempoolTx[]>(ctx, `/address/${address}/txs/chain${last ? `/${last}` : ''}`);
     for (const tx of batch) {
       if (tx.txid === stopAt) return txs;
       if (tx.status?.confirmed) txs.push(tx);
@@ -151,16 +181,19 @@ interface BitcoinCursor {
   tips?: Record<string, string>;
 }
 
-async function fetchForAddresses(ctx: SourceContext, addresses: string[], cursor: BitcoinCursor, label: string): Promise<SourceResult> {
+async function fetchForAddresses(ctx: SourceContext, wallet: UsedAddress[], cursor: BitcoinCursor, label: string): Promise<SourceResult> {
   const tips = { ...(cursor.tips ?? {}) };
   const byId = new Map<string, MempoolTx>();
+  const addresses = wallet.map(w => w.address);
   await mapLimit(addresses, 2, async address => {
     const txs = await addressTxs(ctx, address, tips[address]);
     if (txs.length > 0) tips[address] = txs[0].txid;
     for (const tx of txs) byId.set(tx.txid, tx);
   });
   const movements = bitcoinMovements([...byId.values()], new Set(addresses), label);
-  return { movements, cursor: { ...cursor, tips }, notes: [], complete: true };
+  // Solde réel : somme des soldes confirmés des adresses du portefeuille.
+  const balance = wallet.reduce((sum, w) => sum + w.balance, 0) / SATS;
+  return { movements, cursor: { ...cursor, tips }, notes: [], complete: true, balances: { BTC: balance } };
 }
 
 export const bitcoinAddressSource: SyncSource = {
@@ -168,7 +201,8 @@ export const bitcoinAddressSource: SyncSource = {
   async fetchMovements(ctx) {
     const address = ctx.identifier ?? '';
     if (!validateBitcoinAddress(address)) throw new SyncUserError('Adresse Bitcoin invalide.', 'invalid_identifier');
-    return fetchForAddresses(ctx, [address], ctx.cursor as BitcoinCursor, 'Bitcoin');
+    const { balance } = await addressStats(ctx, address);
+    return fetchForAddresses(ctx, [{ address, balance }], ctx.cursor as BitcoinCursor, 'Bitcoin');
   },
 };
 
@@ -180,20 +214,19 @@ export const bitcoinXpubSource: SyncSource = {
     // Une « xpub » peut servir à plusieurs formats d'adresse selon le logiciel ;
     // un compte n'en utilise qu'un : le premier qui a servi est retenu.
     const candidates = cursor.types ?? types;
-    const addresses: string[] = [];
+    const wallet: UsedAddress[] = [];
     const usedTypes: ScriptType[] = [];
     for (const type of candidates) {
       const receive = await usedAddresses(ctx, key, type, 0);
       if (receive.used.length === 0 && candidates.length > 1) continue;
       const change = await usedAddresses(ctx, key, type, 1);
       usedTypes.push(type);
-      addresses.push(...receive.used, ...change.used);
+      wallet.push(...receive.used, ...change.used);
       break;
     }
-    if (addresses.length === 0) {
+    if (wallet.length === 0) {
       return { movements: [], cursor: { ...cursor, types: cursor.types }, notes: ['Aucune transaction trouvée pour cette clé pour le moment.'], complete: true };
     }
-    const result = await fetchForAddresses(ctx, addresses, { ...cursor, types: usedTypes }, 'Bitcoin');
-    return result;
+    return fetchForAddresses(ctx, wallet, { ...cursor, types: usedTypes }, 'Bitcoin');
   },
 };

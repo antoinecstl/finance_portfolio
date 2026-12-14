@@ -27,7 +27,8 @@ export const EVM_CHAINS: EvmChain[] = [
       '0x6b175474e89094c44da98b954eedeac495271d0f': 'DAI',
       '0x1abaea1f7c830bd89acc67ec4af516284b1bc33c': 'EURC',
       '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2': 'ETH',
-      '0xae7ab96520de3a18e5e111b5eaab095312d7fe84': 'ETH',
+      '0xae7ab96520de3a18e5e111b5eaab095312d7fe84': 'STETH',
+      '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0': 'WSTETH',
       '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599': 'BTC',
       '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf': 'BTC',
       '0x514910771af9ca656af840dff83e8264ecf986ca': 'LINK',
@@ -45,6 +46,7 @@ export const EVM_CHAINS: EvmChain[] = [
       '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9': 'USDT',
       '0x82af49447d8a07e3bd95bd0d56f35241523fbab1': 'ETH',
       '0x912ce59144191c1204e64559fe8253a0e49e6548': 'ARB',
+      '0x5979d7b546e38e414f7e9822514be443a4800529': 'WSTETH',
     },
   },
   {
@@ -53,6 +55,7 @@ export const EVM_CHAINS: EvmChain[] = [
       '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': 'USDC',
       '0x4200000000000000000000000000000000000006': 'ETH',
       '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf': 'BTC',
+      '0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452': 'WSTETH',
     },
   },
   {
@@ -62,6 +65,7 @@ export const EVM_CHAINS: EvmChain[] = [
       '0x94b008aa00579c1307b0ef2c499ad98a8ce58e58': 'USDT',
       '0x4200000000000000000000000000000000000006': 'ETH',
       '0x4200000000000000000000000000000000000042': 'OP',
+      '0x1f32b1c2345538c0c6f582fcb022739c4a194ebb': 'WSTETH',
     },
   },
   {
@@ -112,20 +116,38 @@ function units(value: string, decimals: number): number {
   return Number(`${padded.slice(0, padded.length - decimals)}.${padded.slice(padded.length - decimals)}`);
 }
 
-async function listAll(ctx: SourceContext, chain: EvmChain, action: 'txlist' | 'txlistinternal' | 'tokentx', address: string, startBlock: number): Promise<EvmTx[] | 'unsupported'> {
+// Offre gratuite d'Etherscan : quelques appels par seconde. Les appels d'une
+// synchro sont espacés, et un refus pour cadence est réessayé.
+const MIN_INTERVAL_MS = 350;
+let lastCall = 0;
+
+async function etherscan<T>(ctx: SourceContext, params: Record<string, string>): Promise<T> {
   const key = process.env.ETHERSCAN_API_KEY;
   if (!key) throw new SyncUserError('Synchronisation EVM indisponible pour le moment.', 'not_configured');
+  for (let attempt = 0; ; attempt++) {
+    const wait = lastCall + MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    lastCall = Date.now();
+    const res = await fetchJson<T & { message?: string; result?: unknown }>(ctx.fetch, { url: `${API}?${new URLSearchParams({ ...params, apikey: key })}`, source: 'Etherscan' });
+    const text = typeof res.result === 'string' ? res.result : '';
+    if (attempt < 3 && /rate limit|max calls/i.test(`${res.message ?? ''} ${text}`)) {
+      await new Promise(resolve => setTimeout(resolve, 1_200 * (attempt + 1)));
+      continue;
+    }
+    return res;
+  }
+}
+
+async function listAll(ctx: SourceContext, chain: EvmChain, action: 'txlist' | 'txlistinternal' | 'tokentx', address: string, startBlock: number): Promise<EvmTx[] | 'unsupported'> {
   const all: EvmTx[] = [];
   const seen = new Set<string>();
   let from = startBlock;
   for (let round = 0; round < 50; round++) {
-    const params = new URLSearchParams({ chainid: String(chain.id), module: 'account', action, address, startblock: String(from), endblock: '99999999', page: '1', offset: String(PAGE), sort: 'asc', apikey: key });
-    const res = await fetchJson<EtherscanResponse<EvmTx>>(ctx.fetch, { url: `${API}?${params}`, source: 'Etherscan' });
+    const res = await etherscan<EtherscanResponse<EvmTx>>(ctx, { chainid: String(chain.id), module: 'account', action, address, startblock: String(from), endblock: '99999999', page: '1', offset: String(PAGE), sort: 'asc' });
     if (res.status !== '1') {
       const text = typeof res.result === 'string' ? res.result : res.message;
       if (/no transactions found/i.test(res.message) || /no transactions found/i.test(text)) break;
       if (/not supported|upgrade|plan/i.test(text)) return 'unsupported';
-      if (/rate limit/i.test(text)) throw new Error('Etherscan rate limit');
       throw new Error(`Etherscan: ${text.slice(0, 200)}`);
     }
     const rows = Array.isArray(res.result) ? res.result : [];
@@ -187,9 +209,42 @@ export function evmLegs(chain: EvmChain, address: string, normal: EvmTx[], inter
   return legs;
 }
 
+// ── Soldes réels (lus à chaque synchro) ─────────────────────────────────────
+
+/** Entier hexadécimal (« 0x… ») ou décimal → quantité avec `decimals` décimales. */
+export function toUnits(raw: string, decimals: number): number {
+  const value = /^0x[0-9a-f]*$/i.test(raw) ? (raw.length > 2 ? BigInt(raw).toString() : '0') : raw;
+  return units(value, decimals);
+}
+
+/** Données d'appel de balanceOf(address). */
+export function balanceOfCall(address: string): string {
+  return `0x70a08231${address.toLowerCase().replace(/^0x/, '').padStart(64, '0')}`;
+}
+
+async function ethCall(ctx: SourceContext, chain: EvmChain, to: string, data: string): Promise<string> {
+  const res = await etherscan<{ result?: unknown; error?: { message?: string } }>(ctx, { chainid: String(chain.id), module: 'proxy', action: 'eth_call', to, data, tag: 'latest' });
+  if (typeof res.result !== 'string' || !/^0x[0-9a-f]*$/i.test(res.result)) {
+    throw new Error(`Etherscan eth_call: ${res.error?.message ?? String(res.result).slice(0, 120)}`);
+  }
+  return res.result;
+}
+
+async function nativeBalance(ctx: SourceContext, chain: EvmChain, address: string): Promise<number> {
+  const res = await etherscan<{ status: string; result: string }>(ctx, { chainid: String(chain.id), module: 'account', action: 'balance', address, tag: 'latest' });
+  if (res.status !== '1' || !/^\d+$/.test(res.result)) throw new Error(`Etherscan balance: ${String(res.result).slice(0, 120)}`);
+  return units(res.result, 18);
+}
+
 interface EvmCursor {
   /** Prochain bloc à lire, par réseau et par type de liste. */
   blocks?: Record<string, number>;
+  /** Réseaux où l'adresse a déjà servi (solde natif lu à chaque synchro). */
+  active?: number[];
+  /** Jetons suivis déjà reçus, par réseau (solde lu par balanceOf). */
+  held?: Record<string, string[]>;
+  /** Décimales des jetons, par « réseau:contrat ». */
+  decimals?: Record<string, number>;
 }
 
 export const evmSource: SyncSource = {
@@ -199,6 +254,9 @@ export const evmSource: SyncSource = {
     if (!/^0x[0-9a-f]{40}$/.test(address)) throw new SyncUserError('Adresse EVM invalide.', 'invalid_identifier');
     const cursor = ctx.cursor as EvmCursor;
     const blocks = { ...(cursor.blocks ?? {}) };
+    const active = new Set(cursor.active ?? []);
+    const held: Record<string, string[]> = { ...(cursor.held ?? {}) };
+    const decimals: Record<string, number> = { ...(cursor.decimals ?? {}) };
     const legs: Leg[] = [];
     const ignored = new Set<string>();
     const unsupported: string[] = [];
@@ -219,11 +277,50 @@ export const evmSource: SyncSource = {
         const last = rows.length ? Number(rows[rows.length - 1].blockNumber) : null;
         if (last != null) blocks[`${chain.id}:${action}`] = last + 1;
       }
+      if (lists.txlist.length + lists.txlistinternal.length + lists.tokentx.length > 0 || Object.keys(blocks).some(k => k.startsWith(`${chain.id}:`))) active.add(chain.id);
+      const contracts = new Set(held[chain.id] ?? []);
+      for (const tx of lists.tokentx) {
+        const contract = (tx.contractAddress ?? '').toLowerCase();
+        if (chain.tokens[contract]) {
+          contracts.add(contract);
+          if (tx.tokenDecimal && /^\d+$/.test(tx.tokenDecimal)) decimals[`${chain.id}:${contract}`] = Number(tx.tokenDecimal);
+        }
+      }
+      if (contracts.size > 0) held[chain.id] = [...contracts].sort();
     }
 
+    // Soldes réels : natif des réseaux utilisés, jetons suivis par balanceOf.
+    // Tout ou rien : un solde manquant fausserait le recalage de l'actif.
     const notes: string[] = [];
+    let balances: Record<string, number> | undefined = {};
+    try {
+      for (const chain of EVM_CHAINS) {
+        if (!active.has(chain.id) && !(held[chain.id]?.length)) continue;
+        const add = (asset: string, quantity: number) => {
+          balances![asset] = (balances![asset] ?? 0) + quantity;
+        };
+        add(chain.native, await nativeBalance(ctx, chain, address));
+        for (const contract of held[chain.id] ?? []) {
+          const key = `${chain.id}:${contract}`;
+          if (decimals[key] == null) decimals[key] = Number(BigInt(await ethCall(ctx, chain, contract, '0x313ce567')));
+          add(chain.tokens[contract], toUnits(await ethCall(ctx, chain, contract, balanceOfCall(address)), decimals[key]));
+        }
+        if (outOfTime(ctx.deadline)) throw new Error('deadline');
+      }
+    } catch (error) {
+      console.warn('[sync] evm balances unavailable', error instanceof Error ? error.message : error);
+      balances = undefined;
+      notes.push('Soldes réels indisponibles pour le moment : quantités recalées à la prochaine synchronisation.');
+    }
+
     if (ignored.size > 0) notes.push(`${ignored.size} jeton${ignored.size > 1 ? 's' : ''} non suivi${ignored.size > 1 ? 's' : ''} ignoré${ignored.size > 1 ? 's' : ''} (jetons inconnus ou non cotés).`);
     if (unsupported.length > 0) notes.push(`Réseaux non lus : ${unsupported.join(', ')}.`);
-    return { movements: legsToMovements(legs), cursor: { ...cursor, blocks }, notes, complete: true };
+    return {
+      movements: legsToMovements(legs),
+      cursor: { ...cursor, blocks, active: [...active].sort((a, b) => a - b), held, decimals },
+      notes,
+      complete: true,
+      balances,
+    };
   },
 };
