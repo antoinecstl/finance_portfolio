@@ -70,3 +70,30 @@ describe('solanaLegs', () => {
     ]);
   });
 });
+
+describe('real balances', () => {
+  it('reads balanceOf results and builds the call', async () => {
+    const { toUnits, balanceOfCall } = await import('./evm');
+    expect(balanceOfCall('0xAbC0000000000000000000000000000000000dEf')).toBe('0x70a08231000000000000000000000000abc0000000000000000000000000000000000def');
+    // 1,0125 stETH (18 décimales) renvoyé en hexadécimal par eth_call.
+    expect(toUnits(`0x${(BigInt(10125) * BigInt(10) ** BigInt(14)).toString(16)}`, 18)).toBeCloseTo(1.0125, 12);
+    expect(toUnits('0x', 6)).toBe(0);
+    expect(toUnits('2500000', 6)).toBe(2.5);
+  });
+
+  it('maps stETH and wstETH to their own assets, never to ETH', () => {
+    const tokens = EVM_CHAINS[0].tokens;
+    expect(tokens['0xae7ab96520de3a18e5e111b5eaab095312d7fe84']).toBe('STETH');
+    expect(tokens['0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0']).toBe('WSTETH');
+  });
+
+  it('sums Solana token accounts of followed mints', async () => {
+    const { solanaBalances } = await import('./solana');
+    const account = (mint: string, amount: string, decimals: number) => ({ account: { data: { parsed: { info: { mint, tokenAmount: { amount, decimals } } } } } });
+    expect(solanaBalances(2_500_000_000, [
+      account('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', '12500000', 6),
+      account('mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So', '1000000000', 9),
+      account('Scam111111111111111111111111111111111111111', '999', 0),
+    ])).toEqual({ SOL: 2.5, USDC: 12.5, MSOL: 1 });
+  });
+});

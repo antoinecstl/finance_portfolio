@@ -71,13 +71,34 @@ les routes de synchro (l'API Binance refuse les serveurs américains).
 
 | Source | Accès | Données |
 | --- | --- | --- |
-| Bitcoin | mempool.space (public) | transactions par adresse ; xpub dérivée localement (BIP32, P2WPKH / P2SH-P2WPKH / P2PKH / P2TR, écart de 20 adresses) |
+| Bitcoin | mempool.space, secours blockstream.info (publics) | transactions par adresse ; xpub dérivée localement (BIP32, P2WPKH / P2SH-P2WPKH / P2PKH / P2TR, écart de 20 adresses) |
 | EVM | Etherscan API v2 (`ETHERSCAN_API_KEY`) | transactions natives, internes, jetons ERC-20 d'une liste fermée (pas de jetons d'hameçonnage) |
 | Solana | Helius (`HELIUS_API_KEY`) | transactions enrichies : SOL et jetons SPL d'une liste fermée |
 | Binance | clé + secret (HMAC) | dépôts, retraits, ordres, conversions, achats par carte, récompenses |
 | Kraken | clé + clé privée (HMAC-SHA512) | grand livre (toutes les écritures) |
 | Coinbase | clé CDP (JWT) | transactions par portefeuille |
 | Bitpanda | clé API | transactions crypto et fiat, ordres |
+
+## Solde réel des portefeuilles (décembre 2026)
+
+Les adresses (Bitcoin, xpub, EVM, Solana) lisent aussi leur solde réel à
+chaque synchro : solde natif et `balanceOf()` des jetons suivis déjà reçus
+(EVM, via Etherscan), comptes de jetons (Solana), soldes confirmés des
+adresses (Bitcoin). Ce solde est la référence de la quantité détenue :
+
+- après l'historique, une ligne d'ajustement par actif et par mois
+  (« Ajustement au solde réel ») rapproche la quantité du compte du solde ;
+  elle est mise à jour à chaque synchro du mois, retirée si l'historique
+  suffit. Couvre le rendement des jetons à quantité croissante (stETH), les
+  frais oubliés, un historique incomplet, sans calcul de récompenses ;
+- un actif déjà saisi à la main sur le compte n'est pas réimporté depuis
+  l'historique : les saisies et leur prix de revient restent, le solde réel
+  recale la quantité ;
+- plusieurs adresses sur un même compte : la référence est la somme de leurs
+  soldes ; un actif aussi alimenté par une plateforme n'est pas recalé ;
+- stETH, wstETH, cbETH, mSOL, JitoSOL sont des actifs distincts, valorisés à
+  leur propre cours (seuls les équivalents 1:1 comme WETH ou WBTC sont fondus
+  dans l'actif d'origine).
 
 ## Limites connues
 

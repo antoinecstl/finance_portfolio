@@ -8,8 +8,12 @@ const CASH_ASSETS = new Set(['EUR', 'USD', 'GBP', 'CHF', 'USDC', 'USDT', 'DAI', 
 const ALIASES: Record<string, string> = {
   XBT: 'BTC', XXBT: 'BTC', XETH: 'ETH', XXDG: 'DOGE', XDG: 'DOGE', XXRP: 'XRP', XXLM: 'XLM', XLTC: 'LTC', XXMR: 'XMR', XETC: 'ETC', XZEC: 'ZEC',
   ZEUR: 'EUR', ZUSD: 'USD', ZGBP: 'GBP', ZCHF: 'CHF',
-  WETH: 'ETH', WBTC: 'BTC', CBBTC: 'BTC', STETH: 'ETH', WSOL: 'SOL', MSOL: 'SOL', JITOSOL: 'SOL',
-  'USDC.E': 'USDC', 'USDT.E': 'USDT', ETH2: 'ETH', CBETH: 'ETH', WBNB: 'BNB', MATIC: 'POL',
+  // Versions « emballées » 1:1 d'un actif : même ligne que l'actif.
+  WETH: 'ETH', WBTC: 'BTC', CBBTC: 'BTC', WSOL: 'SOL', WBNB: 'BNB', ETH2: 'ETH',
+  'USDC.E': 'USDC', 'USDT.E': 'USDT', MATIC: 'POL',
+  // Jetons de staking liquide (stETH, wstETH, cbETH, mSOL, JitoSOL) : actifs
+  // distincts, valorisés à leur propre cours (leur quantité ou leur valeur
+  // évolue sans transaction), jamais fondus dans l'ETH ou le SOL.
 };
 
 /** Code normalisé d'un actif : majuscules, alias de plateforme, suffixes de staking retirés (Kraken « DOT.S »). */

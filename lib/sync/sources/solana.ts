@@ -11,8 +11,8 @@ export const SOLANA_TOKENS: Record<string, string> = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 'USDC',
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 'USDT',
   So11111111111111111111111111111111111111112: 'SOL',
-  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 'SOL',
-  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 'SOL',
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 'MSOL',
+  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: 'JITOSOL',
   JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 'JUP',
   DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 'BONK',
   HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: 'PYTH',
@@ -73,6 +73,36 @@ interface SolanaCursor {
   last?: string;
 }
 
+const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+
+export interface ParsedTokenAccount {
+  account: { data: { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string; decimals?: number } } } } };
+}
+
+/** Solde SOL (lamports) et comptes de jetons → soldes par actif suivi. */
+export function solanaBalances(lamports: number, accounts: ParsedTokenAccount[]): Record<string, number> {
+  const out: Record<string, number> = { SOL: lamports / LAMPORTS };
+  for (const a of accounts) {
+    const info = a.account?.data?.parsed?.info;
+    const asset = info?.mint ? SOLANA_TOKENS[info.mint] : undefined;
+    const raw = info?.tokenAmount?.amount;
+    const decimals = info?.tokenAmount?.decimals;
+    if (!asset || !raw || !/^\d+$/.test(raw) || decimals == null) continue;
+    out[asset] = (out[asset] ?? 0) + Number(raw) / 10 ** decimals;
+  }
+  return out;
+}
+
+async function rpc<T>(ctx: Parameters<SyncSource['fetchMovements']>[0], key: string, method: string, params: unknown[]): Promise<T> {
+  const res = await fetchJson<{ result?: T; error?: { message?: string } }>(ctx.fetch, {
+    url: `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(key)}`,
+    source: 'Helius',
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) },
+  });
+  if (res.error || res.result === undefined) throw new Error(`Helius ${method}: ${res.error?.message ?? 'no result'}`);
+  return res.result;
+}
+
 export const solanaSource: SyncSource = {
   kind: 'sol_address',
   async fetchMovements(ctx): Promise<SourceResult> {
@@ -98,6 +128,17 @@ export const solanaSource: SyncSource = {
     const ignored = new Set<string>();
     const movements = legsToMovements(solanaLegs(address, txs, ignored));
     const notes = ignored.size > 0 ? [`${ignored.size} jeton${ignored.size > 1 ? 's' : ''} non suivi${ignored.size > 1 ? 's' : ''} ignoré${ignored.size > 1 ? 's' : ''}.`] : [];
-    return { movements, cursor: { last: txs[0]?.signature ?? cursor.last }, notes, complete: true };
+
+    // Soldes réels : SOL et jetons suivis.
+    let balances: Record<string, number> | undefined;
+    try {
+      const lamports = await rpc<{ value: number }>(ctx, key, 'getBalance', [address]);
+      const accounts = await rpc<{ value: ParsedTokenAccount[] }>(ctx, key, 'getTokenAccountsByOwner', [address, { programId: TOKEN_PROGRAM }, { encoding: 'jsonParsed' }]);
+      balances = solanaBalances(lamports.value, accounts.value ?? []);
+    } catch (error) {
+      console.warn('[sync] solana balances unavailable', error instanceof Error ? error.message : error);
+      notes.push('Soldes réels indisponibles pour le moment : quantités recalées à la prochaine synchronisation.');
+    }
+    return { movements, cursor: { ...cursor, last: txs[0]?.signature ?? cursor.last }, notes, complete: true, balances };
   },
 };

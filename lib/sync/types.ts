@@ -59,6 +59,11 @@ export interface SourceResult {
    * chronologique complet, jusqu'à `cursor`.
    */
   complete: boolean;
+  /**
+   * Soldes réels de l'adresse (portefeuilles), par actif normalisé, lus à la
+   * synchro. Absent : pas de recalage (plateformes, ou soldes indisponibles).
+   */
+  balances?: Record<string, number>;
 }
 
 export interface SourceContext {

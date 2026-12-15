@@ -103,6 +103,8 @@ Never commit secrets. Important environment variables include:
 - Engine `lib/sync`: sources (`sources/*`, network only) return `RawMovement`s; `swaps.ts` groups legs into trades; `normalize.ts` turns them into transactions (fiat and stablecoins are cash, cryptos are positions, receptions/sends are `TRANSFER_IN`/`TRANSFER_OUT` at the day price, unknown tokens skipped); `reconcile.ts` matches transfers between the user's accounts (cost price carried over) and adds opening balances when the source history is incomplete; `run.ts` orchestrates and inserts through `sync_insert_transactions` (idempotent on `external_id`, Free limit, account validated once per batch).
 - Routes `app/api/connections` (list, add + first sync), `[id]` (DELETE, `?purge=1` also removes its operations via `sync_delete_connection`), `[id]/sync`; daily cron `/api/cron/sync-connections` (`CRON_SECRET`). Sync routes run in `fra1` through `functions.regions` in `vercel.json` (Binance blocks US servers; `preferredRegion` is deprecated in Next 16). Free: one connection (`maxConnections`).
 - Token allowlists (EVM contracts, Solana mints) are closed on purpose: scam tokens sent to addresses must never show up.
+- Real balances (`lib/sync/balances.ts`): wallet sources (Bitcoin via mempool.space with blockstream.info failover, EVM native balance + `balanceOf` of followed tokens through Etherscan, Solana RPC on Helius) return `SourceResult.balances`. After the history, one adjustment line per asset and per month (`external_id` `<prefix>:balance:<ASSET>:<YYYY-MM>`, transfer or deposit/withdrawal at the day price, 23:59:59) is inserted or updated so the account quantity equals the real balance (summed over the account's wallet connections; assets also fed by an exchange connection are not recalibrated). Assets already entered by hand on the account are not re-imported from history (no duplicates, manual cost price kept); the real balance recalibrates them.
+- Liquid staking tokens (stETH, wstETH, cbETH, mSOL, JitoSOL) are distinct assets with their own price, never merged into ETH or SOL; only 1:1 wrappers (WETH, WBTC, cbBTC, wSOL, WBNB) are.
 
 ## Billing and Paddle
 
@@ -166,3 +168,4 @@ Never commit secrets. Important environment variables include:
 - Do not revert unrelated uncommitted changes.
 - For code changes, run at least `npx tsc --noEmit`; add lint/build/tests depending on the risk and touched files.
 - Keep changes focused. Avoid unrelated refactors when fixing production issues.
+- `exceljs` is in `serverExternalPackages` (`next.config.ts`) and `unzipper` is overridden to a patched 0.12.x in `package.json`: 0.12 has an optional AWS SDK `require` the bundler cannot resolve. Excel import reads with `xlsx.load` (JSZip).
