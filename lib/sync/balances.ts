@@ -4,6 +4,8 @@
 // - Un actif déjà saisi à la main sur le compte n'est pas réimporté depuis
 //   l'historique de la source (pas de doublon) : son historique et son prix de
 //   revient restent ceux de l'utilisateur, le solde réel le recale.
+// - Un actif peut avoir plusieurs lignes (BTC-EUR, BTC-USD) : c'est leur somme
+//   qui est comparée au solde réel, chaque ligne gardant son prix de revient.
 // - Après l'historique, une ligne d'ajustement par actif et par mois rapproche
 //   la quantité du compte du solde réel (frais oubliés, rendement d'un jeton à
 //   quantité croissante comme le stETH, historique incomplet). Elle est mise à
@@ -30,9 +32,17 @@ export interface LedgerRow {
 
 const round = (v: number, digits: number) => Math.round(v * 10 ** digits) / 10 ** digits;
 
-/** Actif d'un ticker de position : « STETH-USD » → « STETH ». */
+/**
+ * Code d'un ticker de position sans sa devise de cotation ni le numéro que le
+ * fournisseur ajoute en cas d'homonyme : « BTC-EUR » → « BTC », « UNI7083-USD » → « UNI ».
+ */
+export function baseOfTicker(ticker: string): string {
+  return ticker.toUpperCase().replace(/-(USD|USDT|EUR|GBP|BTC|ETH)$/, '').replace(/([A-Z])\d{3,}$/, '$1');
+}
+
+/** Actif sous-jacent d'un ticker de position : « BTC-EUR » et « BTC-USD » → « BTC ». */
 export function assetOfTicker(ticker: string): string {
-  return normalizeAsset(ticker.toUpperCase().replace(/-(USD|USDT|EUR|GBP|BTC|ETH)$/, ''));
+  return normalizeAsset(baseOfTicker(ticker));
 }
 
 function quantitySign(type: string): 1 | -1 | 0 {
@@ -95,13 +105,42 @@ export function dropManuallyTracked(
   return { kept, skippedAssets: [...manual].sort() };
 }
 
+/** Ligne de position : un même actif peut en avoir plusieurs (BTC-EUR payé en EUR, BTC-USD payé en USDC). */
+export interface PositionLine {
+  ticker: string;
+  currency: string;
+}
+
+const lineKey = (line: PositionLine) => `${line.ticker.toUpperCase()}:${line.currency.toUpperCase()}`;
+
+/**
+ * Répartit une baisse sur les lignes d'un actif, sans qu'aucune ne passe sous
+ * zéro : la ligne principale d'abord, puis les plus grosses.
+ */
+function spreadDecrease(quantity: number, primary: PositionLine, held: Map<string, PositionLine & { quantity: number }>): Array<{ line: PositionLine; quantity: number }> {
+  const first = lineKey(primary);
+  const ordered = [...held.entries()]
+    .filter(([, l]) => l.quantity > 0)
+    .sort(([ka, a], [kb, b]) => Number(kb === first) - Number(ka === first) || b.quantity - a.quantity || ka.localeCompare(kb))
+    .map(([, l]) => l);
+  const out: Array<{ line: PositionLine; quantity: number }> = [];
+  let left = quantity;
+  for (const line of ordered) {
+    if (left <= 1e-12) break;
+    const taken = round(Math.min(left, line.quantity), 12);
+    if (taken > 0) out.push({ line, quantity: taken });
+    left = round(left - taken, 12);
+  }
+  return out;
+}
+
 export interface AdjustmentInput {
   /** Toutes les lignes du compte, historique de cette synchro compris. */
   rows: LedgerRow[];
   /** Actif → solde réel (somme des adresses du compte qui le portent). */
   targets: Map<string, number>;
-  /** Ligne de position d'une crypto (ticker et devise) ; null si aucune. */
-  lineFor: (asset: string) => { ticker: string; currency: string } | null;
+  /** Ligne de position qui reçoit l'écart d'une crypto (ticker et devise) ; null si aucune. */
+  lineFor: (asset: string) => PositionLine | null;
   /** Cours du jour d'un ticker dans une devise ; null si inconnu. */
   priceOf: (ticker: string, currency: string) => number | null;
   /** Identifiant d'origine de la ligne d'ajustement du mois pour un actif. */
@@ -124,7 +163,7 @@ export type AdjustmentAction =
 export function planBalanceAdjustments(input: AdjustmentInput): { actions: AdjustmentAction[]; unpriced: string[] } {
   const actions: AdjustmentAction[] = [];
   const unpriced: string[] = [];
-  const { shares, cash } = accountTotals(input.rows);
+  const { cash } = accountTotals(input.rows);
   const byExternalId = new Map(input.rows.filter(r => r.external_id).map(r => [r.external_id as string, r]));
   const description = `Ajustement au solde réel ${input.label}`.trim();
 
@@ -160,41 +199,60 @@ export function planBalanceAdjustments(input: AdjustmentInput): { actions: Adjus
       continue;
     }
 
-    const line = input.lineFor(asset);
-    if (!line) {
+    // Le solde réel porte sur l'actif, pas sur un ticker : toutes ses lignes
+    // sont additionnées, hors ajustements déjà posés ce mois-ci.
+    const ownRows = input.rows.filter(r => r.external_id === externalId || r.external_id?.startsWith(`${externalId}:`));
+    // L'ajustement du mois garde sa ligne d'une synchro à l'autre.
+    const primary = existing?.stock_symbol ? { ticker: existing.stock_symbol, currency: existing.currency } : input.lineFor(asset);
+    if (!primary) {
       unpriced.push(asset);
       continue;
     }
-    const current = shares.get(line.ticker.toUpperCase()) ?? 0;
-    const own = existing ? quantitySign(existing.type) * (Number(existing.quantity) || 0) : 0;
-    const want = round(target - (current - own), 12);
-    const price = input.priceOf(line.ticker, line.currency);
+    const held = new Map<string, PositionLine & { quantity: number }>();
+    for (const r of input.rows) {
+      const sign = quantitySign(r.type);
+      if (!r.stock_symbol || sign === 0 || ownRows.includes(r) || assetOfTicker(r.stock_symbol) !== asset) continue;
+      const line = { ticker: r.stock_symbol.toUpperCase(), currency: r.currency.toUpperCase() };
+      const quantity = (held.get(lineKey(line))?.quantity ?? 0) + sign * (Number(r.quantity) || 0);
+      held.set(lineKey(line), { ...line, quantity });
+    }
+    const total = [...held.values()].reduce((sum, l) => sum + l.quantity, 0);
+    const want = round(target - total, 12);
+    const price = input.priceOf(primary.ticker, primary.currency);
     // Écart négligeable (poussière, arrondi) : rien à ajuster.
     const negligible = Math.abs(want) <= Math.max(1e-10, Math.abs(target) * 1e-9) || (price != null && Math.abs(want) * price < 0.01);
-    if (negligible) {
-      if (existing?.id) actions.push({ kind: 'delete', asset, id: existing.id });
-      continue;
-    }
-    if (!price || !(price > 0)) {
+    const parts = negligible ? [] : want > 0 ? [{ line: primary, quantity: want }] : spreadDecrease(-want, primary, held);
+    const priced = parts.map(p => ({ ...p, price: input.priceOf(p.line.ticker, p.line.currency) }));
+    if (priced.some(p => !p.price || !(p.price > 0))) {
       unpriced.push(asset);
       continue;
     }
-    const quantity = Math.abs(want);
-    const row: SyncedTransaction = {
-      external_id: externalId,
-      type: want > 0 ? 'TRANSFER_IN' : 'TRANSFER_OUT',
-      date: existing?.date ?? input.date,
-      time: existing ? existing.time : input.time,
-      amount: round(quantity * price, 8),
-      currency: line.currency,
-      description,
-      stock_symbol: line.ticker.toUpperCase(),
-      quantity,
-      price_per_unit: round(price, 10),
-      target_amount: null,
-      target_currency: null,
-    };
-    actions.push(existing?.id ? { kind: 'update', asset, id: existing.id, row } : { kind: 'insert', asset, row });
+
+    const kept = new Set<string>();
+    for (const { line, quantity, price: unit } of priced) {
+      const id = lineKey(line) === lineKey(primary) ? externalId : `${externalId}:${lineKey(line)}`;
+      const type = want > 0 ? 'TRANSFER_IN' : 'TRANSFER_OUT';
+      const current = byExternalId.get(id) ?? null;
+      kept.add(id);
+      // Rien n'a bougé depuis la dernière synchro : la ligne (et son prix de revient) reste telle quelle.
+      if (current?.id && current.type === type && Math.abs((Number(current.quantity) || 0) - quantity) <= 1e-12) continue;
+      const row: SyncedTransaction = {
+        external_id: id,
+        type,
+        date: current?.date ?? input.date,
+        time: current ? current.time : input.time,
+        amount: round(quantity * unit!, 8),
+        currency: line.currency.toUpperCase(),
+        description,
+        stock_symbol: line.ticker.toUpperCase(),
+        quantity,
+        price_per_unit: round(unit!, 10),
+        target_amount: null,
+        target_currency: null,
+      };
+      actions.push(current?.id ? { kind: 'update', asset, id: current.id, row } : { kind: 'insert', asset, row });
+    }
+    for (const r of ownRows) if (r.id && !kept.has(r.external_id as string)) actions.push({ kind: 'delete', asset, id: r.id });
   }
   return { actions, unpriced: unpriced.sort() };
 }
