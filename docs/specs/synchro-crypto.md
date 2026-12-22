@@ -91,6 +91,9 @@ adresses (Bitcoin). Ce solde est la référence de la quantité détenue :
   elle est mise à jour à chaque synchro du mois, retirée si l'historique
   suffit. Couvre le rendement des jetons à quantité croissante (stETH), les
   frais oubliés, un historique incomplet, sans calcul de récompenses ;
+- la comparaison porte sur l'actif, pas sur le ticker : les lignes BTC-EUR et
+  BTC-USD sont additionnées et gardent chacune leur prix de revient ; une
+  baisse est répartie sur les lignes sans qu'aucune ne passe sous zéro ;
 - un actif déjà saisi à la main sur le compte n'est pas réimporté depuis
   l'historique : les saisies et leur prix de revient restent, le solde réel
   recale la quantité ;

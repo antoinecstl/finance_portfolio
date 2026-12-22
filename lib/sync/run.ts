@@ -9,7 +9,7 @@ import { createAdminClient } from '@/lib/supabase/server';
 import { findClosestQuote, getHistoricalQuotes, searchStocks, type HistoricalQuote } from '@/lib/stock-api';
 import { fxRateSymbol, normalizeToFiat } from '@/lib/fx';
 import { isCashAsset, normalizeAsset } from './assets';
-import { assetOfTicker, assetsOfRow, dropManuallyTracked, planBalanceAdjustments, type LedgerRow } from './balances';
+import { assetOfTicker, assetsOfRow, baseOfTicker, dropManuallyTracked, planBalanceAdjustments, type LedgerRow } from './balances';
 import { openSecret } from './crypto-box';
 import { normalizeMovements, type Holding } from './normalize';
 import { matchInternalTransfers, withOpeningBalances, type StoredTransaction } from './reconcile';
@@ -56,10 +56,6 @@ const STALE_LOCK_MS = 10 * 60_000;
 const INSERT_CHUNK = 800;
 
 type StoredRow = StoredTransaction & { external_id: string | null; connection_id: string | null };
-
-function baseOfTicker(ticker: string): string {
-  return ticker.toUpperCase().replace(/-(USD|USDT|EUR|GBP|BTC|ETH)$/, '');
-}
 
 function movementAssets(movements: RawMovement[]): Map<string, string> {
   // Actif crypto → première date où il apparaît.
@@ -154,7 +150,7 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
   });
 
   // Opérations de tout l'utilisateur (compte synchronisé et autres comptes, pour les transferts).
-  const { data: allRows, error: txError } = await db.from('transactions').select(TX_COLUMNS).eq('user_id', connection.user_id).order('date', { ascending: true }).limit(50_000);
+  const { data: allRows, error: txError } = await db.from('transactions').select(TX_COLUMNS).eq('user_id', connection.user_id).order('date', { ascending: true }).order('id', { ascending: true }).limit(50_000);
   if (txError) throw txError;
   const rows = (allRows ?? []) as StoredRow[];
   const existing = rows.filter(r => r.account_id === account.id);
@@ -203,7 +199,7 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
     fx.set(fiat, series);
     return series;
   };
-  const fiats = new Set<string>([normalizeToFiat(account.currency), 'USD', ...[...holdings.values()].map(h => normalizeToFiat(h.currency))]);
+  const fiats = new Set<string>([normalizeToFiat(account.currency), 'USD', ...existing.filter(r => r.stock_symbol).map(r => normalizeToFiat(r.currency))]);
   for (const fiat of fiats) if (fiat !== 'EUR') await fxSeries(fiat);
 
   /** Cours d'un ticker (série en USD) dans une devise : USD → EUR par EURUSD, puis EUR → devise. */
@@ -300,7 +296,8 @@ async function runSync(connection: ConnectionRow, deadline: number): Promise<Syn
       const ticker = tickers.get(asset);
       return ticker ? { ticker, currency: normalizeToFiat(account.currency) === 'EUR' ? 'EUR' : account.currency.toUpperCase() } : null;
     },
-    priceOf: (ticker, currency) => priceOfTicker(ticker, today, currency),
+    // Une ligne secondaire (BTC-USD à côté de BTC-EUR) prend le cours de son actif.
+    priceOf: (ticker, currency) => priceOfTicker(ticker, today, currency) ?? priceAt(assetOfTicker(ticker), today, currency),
     today,
     label,
     prefix: source_prefix,
