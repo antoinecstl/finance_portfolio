@@ -7,7 +7,7 @@ import { calculateModifiedDietzPerformance, type PortfolioHistoryPoint } from '@
 import type { HistoricalQuote } from '@/lib/stock-api';
 import type { Transaction } from '@/lib/types';
 import type { FxRateMap } from '@/lib/fx';
-import { findClosestQuote } from '@/lib/stock-api';
+import { benchmarkQuotesStart, buildBenchmarkIndex } from '@/lib/benchmark-index';
 import { buildNiceYAxisScale } from '@/lib/chart-axis';
 import { useEvenXTicks } from '@/lib/use-even-x-ticks';
 import { formatNumber } from '@/lib/utils';
@@ -190,7 +190,7 @@ export function BenchmarkComparisonChart({
       setBenchmarkError(null);
       try {
         const data = await fetchJsonShared<Record<string, HistoricalQuote[]>>(
-          `/api/stocks/history?symbols=${encodeURIComponent(selectedBenchmark)}&startDate=${startDate}&endDate=${endDate}&interval=1d`
+          `/api/stocks/history?symbols=${encodeURIComponent(selectedBenchmark)}&startDate=${benchmarkQuotesStart(startDate)}&endDate=${endDate}&interval=1d`
         );
         if (!cancelled) setBenchmarkQuotes(data);
       } catch (e) {
@@ -219,13 +219,17 @@ export function BenchmarkComparisonChart({
       dietzMap.set(point.date, point.index);
     }
 
-    const baseBenchmark = findClosestQuote(quotes, windowStart)?.close ?? quotes[0].close;
-    if (baseBenchmark <= 0) return [];
+    const benchmarkIndex = buildBenchmarkIndex(
+      quotes,
+      filteredHistory.map((p) => p.date),
+      windowStart,
+      performanceHistory.some((p) => p.date < windowStart)
+    );
+    if (benchmarkIndex.size === 0) return [];
 
     return filteredHistory.map((p) => {
       const portfolioVal = dietzMap.get(p.date);
-      const q = findClosestQuote(quotes, p.date);
-      const benchValue = q ? (q.close / baseBenchmark) * 100 : 100;
+      const benchValue = benchmarkIndex.get(p.date) ?? 100;
       return {
         date: p.date,
         portfolio: portfolioVal !== undefined ? Number(portfolioVal.toFixed(2)) : 100,

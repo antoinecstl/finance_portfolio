@@ -275,7 +275,7 @@ export const POPULAR_CRYPTOS = [
  * Récupère les cours historiques d'une action
  * @param symbol - Symbole de l'action (ex: MC.PA)
  * @param startDate - Date de début (format YYYY-MM-DD)
- * @param endDate - Date de fin (format YYYY-MM-DD)
+ * @param endDate - Date de fin incluse (format YYYY-MM-DD)
  * @param interval - Intervalle: '1d' (jour), '1wk' (semaine), '1mo' (mois)
  */
 export interface HistoricalQuote {
@@ -299,7 +299,8 @@ export async function getHistoricalQuotes(
     const encodedSymbol = encodeURIComponent(symbol);
     // Convertir les dates en timestamps Unix
     const period1 = Math.floor(new Date(startDate).getTime() / 1000);
-    const period2 = Math.floor(new Date(endDate).getTime() / 1000);
+    // period2 est exclusif côté fournisseur : minuit du lendemain pour inclure endDate.
+    const period2 = Math.floor(new Date(endDate).getTime() / 1000) + 86_400;
 
     const response = await fetchWithTimeout(
       `${MARKET_DATA_CHART_URL}/${encodedSymbol}?period1=${period1}&period2=${period2}&interval=${interval}`,
@@ -327,9 +328,10 @@ export async function getHistoricalQuotes(
 
     for (let i = 0; i < timestamps.length; i++) {
       // Ignorer les entrées avec des valeurs nulles
-      if (quotes.close?.[i] != null) {
+      const date = new Date(timestamps[i] * 1000).toISOString().split('T')[0];
+      if (quotes.close?.[i] != null && date <= endDate) {
         historicalData.push({
-          date: new Date(timestamps[i] * 1000).toISOString().split('T')[0],
+          date,
           open: quotes.open?.[i] || 0,
           high: quotes.high?.[i] || 0,
           low: quotes.low?.[i] || 0,
