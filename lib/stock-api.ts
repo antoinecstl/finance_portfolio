@@ -326,18 +326,27 @@ export async function getHistoricalQuotes(
 
     const historicalData: HistoricalQuote[] = [];
 
+    // Après la séance, le fournisseur peut laisser la clôture du jour vide pendant
+    // des heures : on prend alors le dernier cours coté, s'il date du même jour.
+    const lastPrice = result.meta?.regularMarketPrice;
+    const lastPriceTime = result.meta?.regularMarketTime;
+    const lastPriceDate = interval === '1d' && lastPrice > 0 && lastPriceTime
+      ? new Date(lastPriceTime * 1000).toISOString().split('T')[0]
+      : null;
+
     for (let i = 0; i < timestamps.length; i++) {
-      // Ignorer les entrées avec des valeurs nulles
       const date = new Date(timestamps[i] * 1000).toISOString().split('T')[0];
-      if (quotes.close?.[i] != null && date <= endDate) {
+      const close = quotes.close?.[i] ?? (date === lastPriceDate ? lastPrice : null);
+      // Ignorer les entrées avec des valeurs nulles
+      if (close != null && date <= endDate) {
         historicalData.push({
           date,
           open: quotes.open?.[i] || 0,
           high: quotes.high?.[i] || 0,
           low: quotes.low?.[i] || 0,
-          close: quotes.close?.[i] || 0,
+          close,
           volume: quotes.volume?.[i] || 0,
-          adjustedClose: adjClose?.[i] || quotes.close?.[i] || 0,
+          adjustedClose: adjClose?.[i] || close,
           currency,
         });
       }

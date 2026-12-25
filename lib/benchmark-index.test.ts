@@ -55,4 +55,28 @@ describe('getHistoricalQuotes', () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain(`period2=${at('2026-12-25T00:00:00Z')}`);
     expect(quotes.map((q) => q.date)).toEqual(['2026-12-23', '2026-12-24']);
   });
+
+  const stubLastSession = (regularMarketTime: string) => {
+    const at = (iso: string) => Date.parse(iso) / 1000;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ chart: { result: [{
+      meta: { currency: 'EUR', regularMarketPrice: 7.238, regularMarketTime: at(regularMarketTime) },
+      timestamp: [at('2026-12-22T08:00:00Z'), at('2026-12-23T08:00:00Z'), at('2026-12-24T08:00:00Z')],
+      indicators: { quote: [{ close: [null, 7.191, null] }] },
+    }] } }))));
+  };
+
+  it('complète la clôture vide de la dernière séance avec le dernier cours', async () => {
+    stubLastSession('2026-12-24T13:00:27Z');
+    const quotes = await getHistoricalQuotes('WPEA.PA', '2026-12-22', '2026-12-25');
+    expect(quotes.map((q) => [q.date, q.close, q.adjustedClose])).toEqual([
+      ['2026-12-23', 7.191, 7.191],
+      ['2026-12-24', 7.238, 7.238],
+    ]);
+  });
+
+  it('laisse vide une séance dont le dernier cours ne date pas du même jour', async () => {
+    stubLastSession('2026-12-23T16:35:00Z');
+    const quotes = await getHistoricalQuotes('WPEA.PA', '2026-12-22', '2026-12-25');
+    expect(quotes.map((q) => q.date)).toEqual(['2026-12-23']);
+  });
 });
